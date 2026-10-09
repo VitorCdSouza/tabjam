@@ -180,6 +180,20 @@
             <Setter Property="Padding" Value="8,3,8,3" />
             <Setter Property="FontWeight" Value="Bold" />
         </Style>
+        <!-- an on/off written as a word behind a dot, brass when on: a pedal block's switch, the wait for the
+             played note. -->
+        <Style Selector="ToggleButton.flag">
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="4,1" />
+            <Setter Property="Foreground" Value="{StaticResource Faint}" />
+        </Style>
+        <Style Selector="ToggleButton.flag:checked">
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="4,1" />
+        </Style>
+        <Style Selector="ToggleButton.flag:checked /template/ ContentPresenter">
+            <Setter Property="Foreground" Value="{StaticResource Brass}" />
+        </Style>
         <!-- brackets around a key, as fretdeck writes its key hints: `[d] apagar`. -->
         <Style Selector="Button.key">
             <Setter Property="Foreground" Value="{StaticResource Brass}" />

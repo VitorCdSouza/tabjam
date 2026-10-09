@@ -139,6 +139,15 @@
         <ContentControl x:Name="SheetHost" />
         <TextBlock x:Name="EmptyText" Classes="faint" HorizontalAlignment="Center" VerticalAlignment="Center"
                    Text="▸ busque uma música para abrir a tablatura" />
+        <!-- covers the sheet while a song downloads and lays out, so its half-drawn frames (the bar band and the
+             cursor before the notes) never show. -->
+        <Border x:Name="LoadingPanel" Background="{StaticResource Bg}" IsVisible="False">
+          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+            <TextBlock x:Name="LoadingText" Classes="faint" HorizontalAlignment="Center" Text="carregando…" />
+            <ProgressBar IsIndeterminate="True" Width="160" MinHeight="2" Height="2" Foreground="{StaticResource Brass}"
+                         Background="{StaticResource Row}" />
+          </StackPanel>
+        </Border>
       </Grid>
 
       <!-- the search on the left, as the web version, drawn over the sheet; the tab standing on its edge opens
@@ -220,12 +229,22 @@
       <StackPanel Grid.Column="1" MaxWidth="640" Margin="24,0" Spacing="2">
         <!-- drawn shapes instead of ▶/❚❚ glyphs, whose font metrics push them off the circle's center;
              the triangle sits 1px right so it looks centered. -->
-        <Button x:Name="PlayButton" Classes="play" IsEnabled="False">
-          <Panel>
-            <Path x:Name="PlayIcon" Data="M0,0 L10,6 L0,12 Z" Margin="2,0,0,0" />
-            <Path x:Name="PauseIcon" Data="M0,0 H3.5 V12 H0 Z M6.5,0 H10 V12 H6.5 Z" IsVisible="False" />
-          </Panel>
-        </Button>
+        <!-- the play button keeps the center; the wait for the played note sits to its right, on the input it
+             listens to, the same one as the drawer's. -->
+        <Grid ColumnDefinitions="*,Auto,*">
+          <Button x:Name="PlayButton" Grid.Column="1" Classes="play" IsEnabled="False">
+            <Panel>
+              <Path x:Name="PlayIcon" Data="M0,0 L10,6 L0,12 Z" Margin="2,0,0,0" />
+              <Path x:Name="PauseIcon" Data="M0,0 H3.5 V12 H0 Z M6.5,0 H10 V12 H6.5 Z" IsVisible="False" />
+            </Panel>
+          </Button>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" Margin="16,0,0,0" VerticalAlignment="Center">
+            <ToggleButton x:Name="WaitBox" Classes="flag" FontSize="12" VerticalAlignment="Center"
+                          Content="○ Esperar nota ser tocada em"
+                          ToolTip.Tip="pausa em cada nota até ela ser tocada na entrada escolhida" />
+            <ComboBox x:Name="WaitInputBox" Width="150" FontSize="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </Grid>
         <Grid ColumnDefinitions="Auto,*,Auto">
           <TextBlock x:Name="TimeNow" Classes="subtle" FontSize="11" VerticalAlignment="Center" MinWidth="36"
                      TextAlignment="Right" Text="0:00" />

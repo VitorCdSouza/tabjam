@@ -21,6 +21,10 @@ internal sealed class AvaloniaUiFacade : ManagedUiFacade<AlphaTabView>
 {
     private readonly ScrollViewer _scrollViewer;
     private readonly Dictionary<string, Image> _resultIdToElement = [];
+    // the partials of the render session under way still waiting for their image, and whether alphaTab has
+    // laid them all out; the view says the sheet is drawn once both are done.
+    private readonly HashSet<string> _undrawn = [];
+    private bool _laidOut;
     private Action? _becameVisible;
 
     public override IContainer RootContainer { get; }
@@ -106,10 +110,17 @@ internal sealed class AvaloniaUiFacade : ManagedUiFacade<AlphaTabView>
             {
                 while (panel.Children.Count > done.Count) panel.Children.RemoveAt(panel.Children.Count - 1);
             }
+            _laidOut = true;
+            CheckDrawn();
             return;
         }
 
         if (!TotalResultCount.TryPeek(out var counter)) return;
+        if (counter.Count == 0)
+        {
+            _undrawn.Clear();
+            _laidOut = false;
+        }
 
         Image placeholder;
         if (counter.Count < panel.Children.Count)
@@ -127,6 +138,7 @@ internal sealed class AvaloniaUiFacade : ManagedUiFacade<AlphaTabView>
         placeholder.Width = r.Width;
         placeholder.Height = r.Height;
         _resultIdToElement[r.Id] = placeholder;
+        _undrawn.Add(r.Id);
         Api.Renderer.RenderResult(r.Id);
         counter.Count++;
     });
@@ -134,15 +146,24 @@ internal sealed class AvaloniaUiFacade : ManagedUiFacade<AlphaTabView>
     public override void BeginUpdateRenderResults(RenderFinishedEventArgs? r) => Dispatcher.UIThread.Post(() =>
     {
         if (r == null || !_resultIdToElement.TryGetValue(r.Id, out var placeholder)) return;
-        if (r.RenderResult is not AlphaSkiaImage skia) return;
-
-        using (skia)
+        if (r.RenderResult is AlphaSkiaImage skia)
         {
-            var old = placeholder.Source as IDisposable;
-            placeholder.Source = ToBitmap(skia);
-            old?.Dispose();
+            using (skia)
+            {
+                var old = placeholder.Source as IDisposable;
+                placeholder.Source = ToBitmap(skia);
+                old?.Dispose();
+            }
         }
+        if (_undrawn.Remove(r.Id)) CheckDrawn();
     });
+
+    private void CheckDrawn()
+    {
+        if (!_laidOut || _undrawn.Count > 0) return;
+        _laidOut = false;
+        SettingsContainer.RaiseDrawn();
+    }
 
     // alphaSkia hands out premultiplied RGBA; reading it as BGRA turns the brass bar numbers blue.
     private static WriteableBitmap ToBitmap(AlphaSkiaImage bridge)
@@ -216,9 +237,13 @@ internal sealed class AvaloniaUiFacade : ManagedUiFacade<AlphaTabView>
         return new Bounds { X = position.X, Y = position.Y, W = control.Bounds.Width, H = control.Bounds.Height };
     }
 
+    // alphaTab scrolls the cursor's system to the top, which on a song just opened hides the tempo and the space
+    // above the first system; scrolling to the first system goes to the top of the sheet instead.
     public override void ScrollToY(IContainer scrollElement, double offset, double speed) =>
         Dispatcher.UIThread.Post(() =>
         {
+            var first = Api.Renderer.BoundsLookup?.StaffSystems.FirstOrDefault();
+            if (first != null && offset <= first.RealBounds.Y + 1) offset = 0;
             if (((ControlContainer)scrollElement).Control is ScrollViewer s) s.Offset = new Vector(s.Offset.X, offset);
         });
 

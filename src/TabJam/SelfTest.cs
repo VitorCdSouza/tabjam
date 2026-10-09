@@ -38,6 +38,32 @@ internal static class SelfTest
             Console.WriteLine($"yin: {name} {freq} Hz -> {r.Freq:F2} Hz {Music.NoteName(midi)} conf {r.Confidence:F2} {(ok ? "ok" : "FAIL")}");
         }
 
+        // the same string picked again before it stops, then another note on it: every pick has to count, with
+        // its pitch sure within a few frames of the pick.
+        var picks = new[] { (0.10, 329.63), (0.30, 329.63), (0.45, 392.0), (0.60, 392.0) };
+        var (heard, started) = Strikes(Picked(picks, 44100, 0.8), 44100);
+        foreach (var (at, freq) in picks)
+        {
+            var first = heard.FirstOrDefault(h => h.At >= at);
+            var name = Music.NoteName((int)Math.Round(69 + 12 * Math.Log2(freq / 440)));
+            var late = (first.At - at) * 1000;
+            var ok = first.Midi != 0 && Music.NoteName(first.Midi) == name && late < 60;
+            if (!ok) failures++;
+            Console.WriteLine($"pick: {name} at {at:F2}s -> {(first.Midi == 0 ? "-" : Music.NoteName(first.Midi))} " +
+                              $"{late:F0} ms later {(ok ? "ok" : "FAIL")}");
+        }
+        var count = heard.Select(h => h.Pick).Distinct().Count();
+        if (count != picks.Length || started != picks.Length) failures++;
+        Console.WriteLine($"picks: {count} of {picks.Length} {(count == picks.Length ? "ok" : "FAIL")}");
+
+        // a low string left ringing is one note: its hops differ with its period, which must not read as picks.
+        foreach (var (name, freq) in new[] { ("E2", 82.41), ("A2", 110.0) })
+        {
+            var starts = Strikes(Picked([(0.05, freq)], 44100, 1.5), 44100).Starts;
+            if (starts != 1) failures++;
+            Console.WriteLine($"ringing: {name} -> {starts} notes {(starts == 1 ? "ok" : "FAIL")}");
+        }
+
         foreach (var (id, devName) in Sdl.RecordingDevices()) Console.WriteLine($"input {id}: {devName}");
 
         Console.WriteLine(failures == 0 ? "selftest ok" : $"selftest: {failures} failures");
@@ -105,6 +131,38 @@ internal static class SelfTest
         using var result = canvas.EndRender()!;
         File.WriteAllBytes(path, result.ToPng()!);
         return ((int)totalW, (int)totalH);
+    }
+
+    // a string picked at each time, each pick cutting the one before as on the same string.
+    private static float[] Picked((double At, double Freq)[] picks, int rate, double seconds)
+    {
+        var x = new float[(int)(seconds * rate)];
+        for (var p = 0; p < picks.Length; p++)
+        {
+            var start = (int)(picks[p].At * rate);
+            var end = p + 1 < picks.Length ? (int)(picks[p + 1].At * rate) : x.Length;
+            var tone = Pluck(picks[p].Freq, rate, end - start);
+            Array.Copy(tone, 0, x, start, tone.Length);
+        }
+        return x;
+    }
+
+    // the first sure pitch of every pick, as SdlInput raises Struck, with the time the frame ends at, and the
+    // notes the tracker started in all.
+    private static (List<(int Pick, int Midi, double At)> Heard, int Starts) Strikes(float[] x, int rate)
+    {
+        var tracker = new NoteTracker();
+        var diff = new float[Yin.TauMax];
+        var heard = new List<(int Pick, int Midi, double At)>();
+        for (var end = Yin.Frame; end <= x.Length; end += Yin.Hop)
+        {
+            var frame = Yin.Detect(x.AsSpan(end - Yin.Frame, Yin.Frame), rate, diff);
+            var time = TimeSpan.FromSeconds((double)end / rate);
+            tracker.Push(frame, time);
+            if (tracker.Struck is not { } struck || heard.Count > 0 && heard[^1].Pick == tracker.Starts) continue;
+            heard.Add((tracker.Starts, struck, time.TotalSeconds));
+        }
+        return (heard, tracker.Starts);
     }
 
     private static float[] Pluck(double freq, int rate, int length)

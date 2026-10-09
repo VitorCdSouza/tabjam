@@ -39,6 +39,12 @@ public sealed class AlphaTabView : UserControl
 
     public ScrollViewer ScrollViewer => _scrollViewer;
 
+    // raised on the UI thread once every part of a render is on screen, later than alphaTab's PostRenderFinished,
+    // which comes before the parts' images.
+    public event Action? Drawn;
+
+    internal void RaiseDrawn() => Drawn?.Invoke();
+
     public AlphaTabView(Settings settings)
     {
         Settings = settings;
@@ -118,11 +124,16 @@ public sealed class AlphaTabView : UserControl
     {
         _score = score;
         _trackIndexes = trackIndexes;
-        RenderTracks();
+        if (_rendererReady) RenderTracks();
     }
+
+    // alphaTab asks for its first render once its renderer is up; a score shown before that waits for it
+    // instead of rendering twice, the second time half a second later with the sheet jumping.
+    private bool _rendererReady;
 
     internal void RenderTracks()
     {
+        _rendererReady = true;
         if (_score != null) Api.RenderScore(_score, _trackIndexes);
     }
 }

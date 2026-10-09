@@ -2,8 +2,9 @@ using System.Numerics;
 
 namespace TabJam.Audio;
 
-// one analysis frame: the pitch found in it, how sure, and how loud.
-public readonly record struct PitchFrame(double Freq, double Confidence, double Rms)
+// one analysis frame: the pitch found in it, how sure, and how loud, over the whole frame and over its newest hop,
+// which a pick lifts at once while the frame's level takes the whole frame to follow.
+public readonly record struct PitchFrame(double Freq, double Confidence, double Rms, double HopRms)
 {
     public bool HasPitch => Freq > 0;
     public double Midi => 69.0 + 12.0 * Math.Log2(Freq / 440.0);
@@ -38,7 +39,10 @@ public static class Yin
         double sum = 0;
         foreach (var s in frame) sum += s * s;
         var rms = Math.Sqrt(sum / frame.Length);
-        if (rms < SilenceRms) return new PitchFrame(0, 0, rms);
+        double hopSum = 0;
+        foreach (var s in frame[^Hop..]) hopSum += s * s;
+        var hopRms = Math.Sqrt(hopSum / Hop);
+        if (rms < SilenceRms) return new PitchFrame(0, 0, rms, hopRms);
 
         Difference(frame, diff);
         CumulativeMean(diff);
@@ -63,8 +67,8 @@ public static class Yin
 
         var freq = sampleRate / Parabolic(diff, tau);
         var confidence = Math.Clamp(1.0 - diff[tau], 0, 1);
-        if (freq <= 0 || freq > FMax) return new PitchFrame(0, 0, rms);
-        return new PitchFrame(freq, confidence, rms);
+        if (freq <= 0 || freq > FMax) return new PitchFrame(0, 0, rms, hopRms);
+        return new PitchFrame(freq, confidence, rms, hopRms);
     }
 
     // d(tau) = sum (x[j] - x[j+tau])^2 over the window, vectorized; ~0.9M multiply-adds a frame.
@@ -128,16 +132,48 @@ public sealed class NoteTracker
     // the pitch settles a frame or two after the strike; eight frames is 93 ms.
     private const int AttackMemory = 8;
 
+    // a pick lifts the newest hop's level this far over the lowest of the three hops before it, even on a string
+    // still ringing; the floor above only sees a rise out of quiet. A low E's period is about a hop long, so its
+    // hops differ by a fifth or so on a steady note, under the rise.
+    private const int PickSpan = 3;
+    private const double PickRise = 1.4;
+    // a new start needs this many frames (46 ms) after the last.
+    private const int PickGap = 4;
+
     private int? _current;
     private int? _pending;
     private int _pendingCount;
     private int _silence;
     private double? _floor;
     private int _sinceRise = AttackMemory;
+    private readonly double[] _recent = new double[PickSpan];
+    private int _recentAt;
+    private bool _picking;
+    private int _sinceStart = AttackMemory;
+
+    // the notes started so far, counted: by a pick, or by a new pitch on a sounding string (a hammer-on or a slide).
+    public int Starts { get; private set; }
+
+    // the pitch of the note just started, once two sure frames after its start agree on it, until it has had time
+    // to settle: the first frame after a pick still holds the note before it.
+    public int? Struck => _sinceStart < AttackMemory && _struckCount >= 2 ? _struckMidi : null;
+    private int _struckMidi;
+    private int _struckCount;
 
     public DetectedNote? Push(PitchFrame frame, TimeSpan time)
     {
         Rose(frame.Rms);
+        // a pick starts the note over, so the same note picked again with no gap counts again.
+        if (Picked(frame.HopRms))
+        {
+            Starts++;
+            _sinceStart = 0;
+            _sinceRise = 0;
+            _current = null;
+            _pendingCount = 0;
+            _struckCount = 0;
+        }
+        else _sinceStart++;
 
         if (!frame.HasPitch || frame.Confidence < MinConfidence)
         {
@@ -154,6 +190,8 @@ public sealed class NoteTracker
         _silence = 0;
         var exact = frame.Midi;
         var midi = (int)Math.Round(exact);
+        _struckCount = midi == _struckMidi ? _struckCount + 1 : 1;
+        _struckMidi = midi;
 
         if (midi != _pending)
         {
@@ -163,6 +201,13 @@ public sealed class NoteTracker
         }
 
         _pendingCount++;
+        // a new pitch held two frames on a string still sounding starts a note without a pick.
+        if (_pendingCount == 2 && _current != null && midi != _current && _sinceStart >= PickGap)
+        {
+            Starts++;
+            _sinceStart = 0;
+            _struckCount = 2;
+        }
         if (_pendingCount != MinFrames || midi == _current) return null;
 
         // a note right after another with no gap is a hammer-on or a slide and has no attack of its own.
@@ -170,6 +215,17 @@ public sealed class NoteTracker
 
         _current = midi;
         return new DetectedNote(midi, (exact - midi) * 100, frame.Freq, frame.Confidence, time);
+    }
+
+    private bool Picked(double rms)
+    {
+        var low = _recent.Min();
+        _recent[_recentAt] = rms;
+        _recentAt = (_recentAt + 1) % PickSpan;
+        var rising = rms > Yin.SilenceRms && rms > low * PickRise;
+        var picked = rising && !_picking && _sinceStart >= PickGap;
+        _picking = rising;
+        return picked;
     }
 
     private void Rose(double rms)

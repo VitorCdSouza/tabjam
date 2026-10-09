@@ -28,19 +28,6 @@
     <Style Selector="Button.slot.sounding:pointerover /template/ ContentPresenter">
       <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
     </Style>
-    <!-- a block's on/off: a word, brass when on. -->
-    <Style Selector="ToggleButton.flag">
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="4,1" />
-      <Setter Property="Foreground" Value="{StaticResource Faint}" />
-    </Style>
-    <Style Selector="ToggleButton.flag:checked">
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Padding" Value="4,1" />
-    </Style>
-    <Style Selector="ToggleButton.flag:checked /template/ ContentPresenter">
-      <Setter Property="Foreground" Value="{StaticResource Brass}" />
-    </Style>
     <Style Selector="TextBlock.blockname">
       <Setter Property="Foreground" Value="{StaticResource Faint}" />
       <Setter Property="FontSize" Value="12" />

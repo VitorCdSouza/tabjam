@@ -27,6 +27,9 @@ public sealed unsafe class SdlInput : IDisposable
     // raised on the analysis thread.
     public event Action<PitchFrame>? Frame;
     public event Action<DetectedNote>? Note;
+    // the pitch of a note just started, raised for each of its first frames once sure, as (start number, MIDI note):
+    // sooner than Note, which waits for the pitch to hold.
+    public event Action<int, int>? Struck;
 
     public SdlInput(uint device, InputChannel channel)
     {
@@ -106,6 +109,7 @@ public sealed unsafe class SdlInput : IDisposable
                 var result = Yin.Detect(frame, Rate, diff);
                 Frame?.Invoke(result);
                 var note = tracker.Push(result, _clock.Elapsed);
+                if (tracker.Struck is { } struck) Struck?.Invoke(tracker.Starts, struck);
                 if (note is { } n) Note?.Invoke(n);
 
                 // slide the window by one hop.
