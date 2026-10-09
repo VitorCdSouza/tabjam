@@ -43,6 +43,17 @@ public partial class PedalPanel : UserControl, IDisposable
     private Func<Task>? _confirmed;
     private readonly Dictionary<int, byte> _remembered = [];
 
+    private readonly ToneAdvisor _advisor = new();
+    private ToneRequest? _toneRequest;
+    private ToneAdvice? _tone;
+    private CancellationTokenSource? _toneCancel;
+
+    // the "tuning automático" flag: each song's tone is stored in 9D and 9D sounds; `Back` is the preset
+    // that sounded before, loaded again when the flag goes off. Kept beside the backups.
+    private const int ToneSlot = TankG.PresetCount - 1;
+    private ToneSlotState _toneSlot;
+    private bool _toneSlotPending;
+
     private readonly List<(TankGBlock Block, TextBlock Name, ToggleButton Switch)> _blocks = [];
     private readonly List<(TankGControl Control, Control Input, TextBlock? Value)> _controls = [];
     private readonly Button[] _bankButtons = new Button[9];
@@ -56,6 +67,7 @@ public partial class PedalPanel : UserControl, IDisposable
     {
         _openPort = openPort;
         _backupDir = backupDir;
+        _toneSlot = ToneSlotState.Load(ToneSlotPath);
         InitializeComponent();
         BuildPresetPicker();
         BuildBlocks();
@@ -81,6 +93,10 @@ public partial class PedalPanel : UserControl, IDisposable
             if (action != null) await RunAsync(action);
         };
         CancelButton.Click += (_, _) => HideConfirm();
+        ToneSlotButton.IsCheckedChanged += async (_, _) =>
+        {
+            if (!_updating) await SetToneSlotAsync(ToneSlotButton.IsChecked == true);
+        };
 
         _poll = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, async (_, _) => await TickAsync());
         Render();
@@ -252,6 +268,9 @@ public partial class PedalPanel : UserControl, IDisposable
             SaveToButton.IsEnabled = editable && TargetSlot != sounding;
             SwapButton.IsEnabled = editable && TargetSlot != sounding;
 
+            ToneSlotButton.IsChecked = _toneSlot.Auto;
+            ToneSlotButton.Content = _toneSlot.Auto ? "● tuning automático" : "○ tuning automático";
+
             foreach (var (block, name, toggle) in _blocks)
             {
                 var on = _live != null && IsOn(block, _live);
@@ -336,6 +355,7 @@ public partial class PedalPanel : UserControl, IDisposable
             _connecting = false;
             Render();
         }
+        await SyncToneSlotAsync();
     }
 
     private void Disconnect()
@@ -426,6 +446,8 @@ public partial class PedalPanel : UserControl, IDisposable
             _busy = false;
             Render();
         }
+        // a tone that arrived while the panel was busy goes to 9D now.
+        if (_toneSlotPending) await SyncToneSlotAsync();
     }
 
     // ------------------------------------------------------------------ preset operations
@@ -604,6 +626,112 @@ public partial class PedalPanel : UserControl, IDisposable
         Render();
     }
 
+    // ------------------------------------------------------------------ suggested tone
+
+    // the open song or track changed. Null (no song, or a track the pedal does not play) leaves
+    // the pedal as it is.
+    internal void SetSong(ToneRequest? request)
+    {
+        if (request == _toneRequest) return;
+        _toneCancel?.Cancel();
+        _toneCancel = null;
+        _toneRequest = request;
+        _tone = null;
+        if (_toneSlot.Auto) FetchTone();
+    }
+
+    // the tone saved for the song, else Claude's answer; either goes to 9D.
+    private void FetchTone()
+    {
+        if (_toneRequest is not { } request || _tone != null || _toneCancel != null) return;
+        _tone = _advisor.Cached(request);
+        if (_tone == null) _ = AskToneAsync(request);
+        else QueueToneSlot();
+        // the pedal is reached even while the drawer stays closed.
+        if (_pedal == null) _ = ConnectAsync(quiet: true);
+    }
+
+    private async Task AskToneAsync(ToneRequest request)
+    {
+        var cancel = _toneCancel = new CancellationTokenSource();
+        Status("perguntando ao Claude o tom de " + request.Title + "…");
+        try
+        {
+            var advice = await Task.Run(() => _advisor.AskAsync(request, cancel.Token));
+            if (cancel.IsCancellationRequested) return;
+            _tone = advice;
+            Status("");
+            QueueToneSlot();
+        }
+        catch (Exception ex)
+        {
+            if (!cancel.IsCancellationRequested) Status("sem tom do Claude: " + ex.Message, error: true);
+        }
+        finally
+        {
+            if (_toneCancel == cancel) _toneCancel = null;
+        }
+    }
+
+    private async Task SetToneSlotAsync(bool on)
+    {
+        _toneSlot = _toneSlot with { Auto = on };
+        _toneSlot.Save(ToneSlotPath);
+        Render();
+        if (on)
+        {
+            if (_tone != null) QueueToneSlot();
+            else FetchTone();
+            if (_pedal == null) await ConnectAsync(quiet: false);
+            return;
+        }
+        _toneSlotPending = false;
+        // off: back to the preset that sounded before 9D took over, if 9D is still the one sounding.
+        if (_toneSlot.Back is { } back && Sounding == ToneSlot) await RunAsync(() => LoadAsync(back));
+    }
+
+    private string ToneSlotPath => Path.Combine(_backupDir, "tone-slot.json");
+
+    // only on events (flag on, a new tone, a connection): a footswitch move away from 9D is kept
+    // until the next song.
+    private void QueueToneSlot()
+    {
+        if (!_toneSlot.Auto) return;
+        _toneSlotPending = true;
+        _ = SyncToneSlotAsync();
+    }
+
+    private async Task SyncToneSlotAsync()
+    {
+        if (!_toneSlotPending || !_toneSlot.Auto || _tone == null || _pedal == null || _table == null || _busy) return;
+        _toneSlotPending = false;
+        await RunAsync(ToneToSlotAsync);
+    }
+
+    // stores the tone in 9D over 9D's own bytes 18–20, then loads 9D.
+    private async Task ToneToSlotAsync()
+    {
+        var pedal = _pedal!;
+        var tone = _tone!;
+        var song = _toneRequest?.Title ?? "";
+        if (Sounding is { } sounding && sounding != ToneSlot && _toneSlot.Back != sounding)
+        {
+            _toneSlot = _toneSlot with { Back = sounding };
+            _toneSlot.Save(ToneSlotPath);
+        }
+        var stored = TankG.FromTable(_table!, ToneSlot);
+        var target = tone.ApplyTo(stored);
+        if (!stored.SameAs(target))
+        {
+            await BackupOnceAsync();
+            await pedal.SaveAsync(ToneSlot, target);
+        }
+        else if (Sounding != ToneSlot || _bypassed) await pedal.LoadAsync(ToneSlot);
+        else return;
+        await AfterStoreAsync();
+        Status($"{TankGPreset.Name(ToneSlot)}: tom de {song}");
+    }
+
     // ------------------------------------------------------------------ backup and restore
 
     private static string DefaultBackupDir()
@@ -699,7 +827,40 @@ public partial class PedalPanel : UserControl, IDisposable
 
     public void Dispose()
     {
+        _toneCancel?.Cancel();
         _poll.Stop();
         Disconnect();
+    }
+}
+
+// the "9D automático" flag and the preset to go back to; a missing or broken file means off.
+internal sealed record ToneSlotState(bool Auto, int? Back)
+{
+    public static ToneSlotState Load(string path)
+    {
+        try
+        {
+            var state = System.Text.Json.JsonSerializer.Deserialize<ToneSlotState>(File.ReadAllText(path));
+            if (state is { Back: { } b } && (b < 0 || b >= TankG.PresetCount)) state = state with { Back = null };
+            return state ?? new ToneSlotState(false, null);
+        }
+        catch (Exception)
+        {
+            return new ToneSlotState(false, null);
+        }
+    }
+
+    public void Save(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path + ".tmp", System.Text.Json.JsonSerializer.Serialize(this));
+            File.Move(path + ".tmp", path, overwrite: true);
+        }
+        catch (Exception)
+        {
+            // losing the flag is not worth interrupting the user over.
+        }
     }
 }

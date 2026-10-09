@@ -17,6 +17,7 @@ dotnet run --project src/TabJam -- 16530 --play --snapshot /tmp/shot.png   # sav
 dotnet run --project src/TabJam -- --selftest /tmp/tabjam-selftest
 dotnet run --project src/TabJam -- --listen "USB Composite" 10
 dotnet run --project src/TabJam -- --pedal-sim            # the pedal panel on a simulated Tank-G
+dotnet run --project src/TabJam -- --pedal                # opens with the pedal drawer open
 dotnet run --project src/TabJam -- --pedal-selftest
 dotnet run --project src/TabJam -- --pedal-probe          # reads (only) from the real pedal
 dotnet run --project src/TabJam -- --pedal-hwtest         # writes 2A and up, then puts them back
@@ -83,6 +84,20 @@ tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
   get "Device or resource busy".
 - The first write of a session to the stored presets is preceded by a copy of
   all 36 in `~/.local/share/tabjam/tank-g/auto-*.bin` (`$XDG_DATA_HOME`).
+- "tuning automático", the first control of the pedal panel
+  (`Pedal/ToneAdvisor.cs`, flag kept in
+  `~/.local/share/tabjam/tank-g/tone-slot.json`): while on, each song and
+  track gets a tone from Claude through `claude -p --json-schema` (Sonnet, no
+  tools, no settings, no MCP; the schema is built from `TankGBlock.All`),
+  stored in 9D over 9D's own bytes 18–20, and 9D is loaded, with the pedal
+  reached even while the drawer is closed. Answers are kept per song and track
+  in `~/.cache/tabjam/tone`. It acts on a new tone, on the flag going on and on
+  a connection, never on the poll, so a footswitch move away from 9D holds
+  until the next song. Off loads the preset that sounded before, when 9D is
+  still the one sounding. Drums and vocal tracks leave the pedal as it is. The
+  manual's list of the 9 preamp models is an image missing from its PDF, so
+  Claude guesses the amp type. `TABJAM_CLAUDE` points at the CLI when it is
+  not on the PATH or in `~/.local/bin`.
 
 ## Status (2026-10-09)
 

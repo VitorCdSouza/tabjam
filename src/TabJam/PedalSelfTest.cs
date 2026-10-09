@@ -62,6 +62,22 @@ internal static class PedalSelfTest
         Check(TankG.DecodeRegister(Hex("0202FF01")) is { Bank: 2, Slot: null, Bypassed: true }, "register 0202FF01 = bypass, bank 3");
         Check(TankG.DecodeRegister(Hex("01020001")) == null, "register with two different banks is unknown");
 
+        // a suggested tone as Claude answers it, shaped by ToneAdvisor.Schema.
+        using (var answer = System.Text.Json.JsonDocument.Parse("""
+            {"GATE":{"on":false,"Limiar":20},"AMP":{"on":true,"Tipo":2,"Gain":40,"Treble":70,"Middle":60,"Bass":55,"Volume":80},
+             "MOD":{"on":false,"FX":"Tremolo","Speed":30},"DLY":{"on":true,"Mix":10,"Time":30},"REV":{"on":true,"Decay":30,"Mix":20},
+             "CAB":{"on":true,"IR":3},"summary":"limpo"}
+            """))
+        {
+            var applied = ToneAdvice.Parse(answer.RootElement)?.ApplyTo(new TankGPreset(block));
+            Check(applied != null && applied.Bytes.SequenceEqual(Hex("01 00 01 01 00 01 28 46 3C 37 50 02 1E 09 1E 1D 14 03 00 00 00")),
+                "suggested tone: switches, offsets, GATE off at 0, bytes 18–20 kept");
+        }
+        using (var partial = System.Text.Json.JsonDocument.Parse("""{"summary":"x","AMP":{"on":true}}"""))
+            Check(ToneAdvice.Parse(partial.RootElement) == null, "a tone missing blocks is refused");
+        Check(System.Text.Json.JsonDocument.Parse(ToneAdvisor.Schema()).RootElement.GetProperty("required").GetArrayLength() == 7,
+            "tone schema asks for the summary and six blocks");
+
         SimulatorChecks().GetAwaiter().GetResult();
 
         Console.WriteLine(_failures == 0 ? "pedal selftest ok" : $"pedal selftest: {_failures} failures");

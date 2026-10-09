@@ -57,6 +57,10 @@
         </StackPanel>
       </Grid>
 
+      <!-- Claude's tone for the open song, stored in 9D; off goes back to the preset from before. -->
+      <ToggleButton x:Name="ToneSlotButton" DockPanel.Dock="Top" Classes="flag" Content="○ tuning automático"
+                    Margin="-4,10,0,0" />
+
       <StackPanel x:Name="PresetArea" DockPanel.Dock="Top" Margin="0,14,0,0" Spacing="8">
         <Grid ColumnDefinitions="Auto,*,Auto">
           <TextBlock x:Name="SoundingText" Text="—" FontSize="28" FontWeight="Bold" Foreground="{StaticResource Brass}"

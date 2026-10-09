@@ -144,6 +144,7 @@ public partial class MainWindow : Window
             MuteForWait();
             // the open song and track are saved as they change, so a crash keeps them as well as a close.
             if (_songId is { } song && TrackBox.SelectedIndex >= 0) new Session(song, TrackBox.SelectedIndex).Save();
+            Pedal().SetSong(ToneRequest());
         };
         PlayButton.Click += (_, _) => api.PlayPause();
         SeekBar.AddHandler(PointerPressedEvent, (_, _) => _seeking = true, RoutingStrategies.Tunnel, true);
@@ -211,6 +212,8 @@ public partial class MainWindow : Window
         Opened += async (_, _) =>
         {
             if (snapshot != null) Snapshot(snapshot);
+            // `--pedal` opens the pedal drawer at startup.
+            if (args.Contains("--pedal")) ShowPedal(true);
             if (id == null) SearchBox.Focus();
             if (id != null) await OpenAsync(id.Value);
             else if (last != null) await OpenAsync(last.SongId, track: last.Track);
@@ -610,19 +613,35 @@ public partial class MainWindow : Window
     private bool IsVocal(Track track) =>
         _song != null && (int)track.Index is var i && i < _song.Meta.Tracks.Count && _song.Meta.Tracks[i].IsVocalTrack;
 
+    // the panel is made with the first song, closed, so the suggested tone is ready when it opens;
+    // it reaches for the pedal only once opened.
+    private PedalPanel Pedal()
+    {
+        if (_pedal != null) return _pedal;
+        // `--pedal-sim` puts it on a simulated Tank-G.
+        if (System.Environment.GetCommandLineArgs().Contains("--pedal-sim"))
+        {
+            var sim = new SimulatedTankG();
+            _pedal = new PedalPanel(() => sim, Path.Combine(Path.GetTempPath(), "tabjam-pedal-sim"));
+        }
+        else _pedal = new PedalPanel();
+        PedalHost.Content = _pedal;
+        return _pedal;
+    }
+
+    // the selected track as a tone request; drums and vocals get none.
+    private ToneRequest? ToneRequest()
+    {
+        var index = TrackBox.SelectedIndex;
+        if (_song == null || index < 0 || index >= _song.Meta.Tracks.Count) return null;
+        var track = _song.Meta.Tracks[index];
+        if (track.IsVocalTrack || _song.Parts[index].InstrumentId == ScoreBuilder.DrumsInstrumentId) return null;
+        return new ToneRequest(_song.Meta.SongId, _song.Meta.Title, _song.Meta.Artist, track.Name, track.Instrument);
+    }
+
     private void ShowPedal(bool show)
     {
-        if (show && _pedal == null)
-        {
-            // the panel starts closed; `--pedal-sim` puts it on a simulated Tank-G when opened.
-            if (System.Environment.GetCommandLineArgs().Contains("--pedal-sim"))
-            {
-                var sim = new SimulatedTankG();
-                _pedal = new PedalPanel(() => sim, Path.Combine(Path.GetTempPath(), "tabjam-pedal-sim"));
-            }
-            else _pedal = new PedalPanel();
-            PedalHost.Content = _pedal;
-        }
+        if (show) Pedal();
         PedalDrawer.IsVisible = show;
         PedalButton.Classes.Set("on", show);
         _pedal?.SetActive(show);

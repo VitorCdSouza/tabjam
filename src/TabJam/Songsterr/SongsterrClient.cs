@@ -40,7 +40,7 @@ public sealed partial class SongsterrClient
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     }
 
-    private static string DefaultCacheDir()
+    internal static string DefaultCacheDir()
     {
         var root = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
         if (string.IsNullOrEmpty(root))
