@@ -1,0 +1,263 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:TabJam"
+        x:Class="TabJam.MainWindow"
+        Title="TabJam"
+        Icon="/Assets/tabjam.png"
+        Width="1400" Height="900">
+  <Window.Styles>
+    <!-- a search result is two lines; the one under the cursor sits on the row band with a brass bar. -->
+    <Style Selector="Button.result">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Padding" Value="10,3,8,3" />
+    </Style>
+    <Style Selector="Button.result:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Row}" />
+    </Style>
+    <Style Selector="Button.result.selected">
+      <Setter Property="Background" Value="{StaticResource Row}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="Button.result.selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Row}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="Button.result.selected TextBlock.title">
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <!-- the x that forgets a recent song shows only while the pointer is on its row. -->
+    <Style Selector="Button.forget">
+      <Setter Property="Opacity" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="7" />
+      <Setter Property="CornerRadius" Value="12" />
+    </Style>
+    <Style Selector="Grid.recent:pointerover Button.forget">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.forget:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Faint}" />
+    </Style>
+    <Style Selector="Button.forget Path">
+      <Setter Property="Stroke" Value="{StaticResource Ink}" />
+      <Setter Property="StrokeThickness" Value="1.5" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+    </Style>
+    <Style Selector="Rectangle.rule">
+      <Setter Property="Fill" Value="{StaticResource Faint}" />
+    </Style>
+    <!-- the tabs on the lines around the sheet that pull the drawers open: the one above the player bar
+         stands on its line, the one for the search sticks out of the sheet's left
+         line. -->
+    <Style Selector="Button.handle">
+      <Setter Property="Width" Value="44" />
+      <Setter Property="Height" Value="14" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="6,6,0,0" />
+      <Setter Property="BorderThickness" Value="1,1,1,0" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+      <Setter Property="Background" Value="{StaticResource Bg}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.handle.side">
+      <Setter Property="Width" Value="14" />
+      <Setter Property="Height" Value="44" />
+      <Setter Property="CornerRadius" Value="0,6,6,0" />
+      <Setter Property="BorderThickness" Value="0,1,1,1" />
+    </Style>
+    <!-- a flat line icon in the player bar, brass while what it opens is open. -->
+    <Style Selector="Button.icon">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Button.icon:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Row}" />
+    </Style>
+    <Style Selector="Button.icon Path">
+      <Setter Property="Stroke" Value="{StaticResource Subtle}" />
+      <Setter Property="StrokeThickness" Value="1.3" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <Style Selector="Button.icon:pointerover Path">
+      <Setter Property="Stroke" Value="{StaticResource Ink}" />
+    </Style>
+    <Style Selector="Button.icon.on Path">
+      <Setter Property="Stroke" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="Button.handle:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Row}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="Button.handle Path">
+      <Setter Property="Stroke" Value="{StaticResource Subtle}" />
+      <Setter Property="StrokeThickness" Value="1.5" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+    </Style>
+    <!-- the round play button and the thin seek bar of the player bar. -->
+    <Style Selector="Button.play">
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="CornerRadius" Value="17" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="{StaticResource Ink}" />
+      <Setter Property="Foreground" Value="{StaticResource Bg}" />
+    </Style>
+    <Style Selector="Button.play Path">
+      <Setter Property="Fill" Value="{Binding $parent[Button].Foreground}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.play:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Brass}" />
+      <Setter Property="Foreground" Value="{StaticResource Bg}" />
+    </Style>
+    <Style Selector="Button.play:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Faint}" />
+      <Setter Property="Foreground" Value="{StaticResource Bg}" />
+    </Style>
+    <Style Selector="Slider">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Height" Value="20" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="*,Auto,Auto">
+    <Grid Grid.Row="0">
+      <!-- the sheet keeps its width whatever the side drawers do, so opening one never lays the tab out again;
+           the 14px on the left leave room for the closed search drawer's tab. -->
+      <Grid Margin="14,0,0,0">
+        <ContentControl x:Name="SheetHost" />
+        <TextBlock x:Name="EmptyText" Classes="faint" HorizontalAlignment="Center" VerticalAlignment="Center"
+                   Text="▸ busque uma música para abrir a tablatura" />
+      </Grid>
+
+      <!-- the search on the left, as the web version, drawn over the sheet; the tab standing on its edge opens
+           it on a click and closes it on the next. -->
+      <Grid ColumnDefinitions="Auto,Auto" HorizontalAlignment="Left">
+        <DockPanel x:Name="SearchDrawer" Width="310" Background="{StaticResource Bg}">
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,22,12,0">
+            <TextBlock Classes="head" Text="BUSCA" />
+            <TextBlock x:Name="ResultsCount" Grid.Column="1" Classes="faint" />
+          </Grid>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="16,14,12,6">
+            <TextBlock Text="▸" Foreground="{StaticResource Brass}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="artista, música ou link" />
+          </Grid>
+          <TextBlock DockPanel.Dock="Top" x:Name="SearchStatus" Margin="34,0,12,8" Classes="faint"
+                     TextWrapping="Wrap" IsVisible="False" />
+          <ScrollViewer Padding="6,4,10,12">
+            <StackPanel x:Name="ResultsPanel" />
+          </ScrollViewer>
+        </DockPanel>
+        <Grid Grid.Column="1">
+          <Rectangle Classes="rule" Width="1" HorizontalAlignment="Left" />
+          <Button x:Name="SearchHandle" Classes="handle side" VerticalAlignment="Top" Margin="0,16,0,0"
+                  ToolTip.Tip="busca">
+            <Path x:Name="SearchArrow" Data="M 4 0 L 0 4 L 4 8" />
+          </Button>
+        </Grid>
+      </Grid>
+
+      <!-- the pedal on the right, drawn over the sheet as the search on the left; the pedal icon in the player
+           bar opens and closes it. -->
+      <DockPanel x:Name="PedalDrawer" HorizontalAlignment="Right" Background="{StaticResource Bg}" IsVisible="False">
+        <Rectangle DockPanel.Dock="Left" Classes="rule" Width="1" />
+        <ContentControl x:Name="PedalHost" />
+      </DockPanel>
+    </Grid>
+
+    <!-- the drawer over the player bar: a tab on the line pulls up the track and listening controls,
+         and pushes them back down on the next click. -->
+    <StackPanel Grid.Row="1">
+      <Grid>
+        <Rectangle Classes="rule" Height="1" VerticalAlignment="Bottom" />
+        <Button x:Name="InfoHandle" Classes="handle" HorizontalAlignment="Left" Margin="16,0,0,0"
+                ToolTip.Tip="faixa e escuta">
+          <Path x:Name="InfoArrow" Data="M 0 4 L 4 0 L 8 4" />
+        </Button>
+      </Grid>
+      <StackPanel x:Name="InfoDrawer" Margin="16,10,16,8" Spacing="10" IsVisible="False">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+          <TextBlock Classes="head" Text="FAIXA" Margin="0,0,6,0" />
+          <ComboBox x:Name="TrackBox" Width="320" />
+        </StackPanel>
+            <!-- the input and the notes wrap as two groups when the window leaves no room. -->
+            <WrapPanel ItemSpacing="28" LineSpacing="8">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Classes="head" Text="ESCUTA" Margin="0,0,6,0" />
+                <ComboBox x:Name="InputBox" Width="240" />
+                <ComboBox x:Name="ChannelBox" Width="136" />
+                <ToggleButton x:Name="ListenButton" Content="escutar" />
+                <ProgressBar x:Name="LevelBar" Width="80" Minimum="0" Maximum="1" VerticalAlignment="Center" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Classes="faint" Text="tocada" VerticalAlignment="Center" />
+                <TextBlock x:Name="HeardText" FontSize="16" FontWeight="Bold" MinWidth="96" VerticalAlignment="Center" Text="—" />
+                <TextBlock Classes="faint" Text="esperada" VerticalAlignment="Center" />
+                <TextBlock x:Name="ExpectedText" FontSize="16" FontWeight="Bold" MinWidth="72" VerticalAlignment="Center" Text="—" />
+                <TextBlock x:Name="ResultText" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" />
+              </StackPanel>
+            </WrapPanel>
+          </StackPanel>
+    </StackPanel>
+    <!-- transport under the tab, laid out as a player bar: the song on the left, play/pause over the
+         seek bar in the middle, loading and errors in the corner. -->
+    <Grid Grid.Row="2" ColumnDefinitions="*,2*,*" Margin="16,8,12,8">
+      <StackPanel VerticalAlignment="Center" Spacing="2">
+        <TextBlock x:Name="NowTitle" FontWeight="Bold" TextTrimming="CharacterEllipsis" Text="—" />
+        <TextBlock x:Name="NowArtist" Classes="faint" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" MaxWidth="640" Margin="24,0" Spacing="2">
+        <!-- drawn shapes instead of ▶/❚❚ glyphs, whose font metrics push them off the circle's center;
+             the triangle sits 1px right so it looks centered. -->
+        <Button x:Name="PlayButton" Classes="play" IsEnabled="False">
+          <Panel>
+            <Path x:Name="PlayIcon" Data="M0,0 L10,6 L0,12 Z" Margin="2,0,0,0" />
+            <Path x:Name="PauseIcon" Data="M0,0 H3.5 V12 H0 Z M6.5,0 H10 V12 H6.5 Z" IsVisible="False" />
+          </Panel>
+        </Button>
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <TextBlock x:Name="TimeNow" Classes="subtle" FontSize="11" VerticalAlignment="Center" MinWidth="36"
+                     TextAlignment="Right" Text="0:00" />
+          <Slider x:Name="SeekBar" Grid.Column="1" Margin="10,0" Minimum="0" Maximum="1" IsEnabled="False">
+            <Slider.Resources>
+              <StaticResource x:Key="SliderTrackFill" ResourceKey="Row" />
+              <StaticResource x:Key="SliderTrackFillPointerOver" ResourceKey="Row" />
+              <StaticResource x:Key="SliderTrackValueFill" ResourceKey="Ink" />
+              <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="Brass" />
+              <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="Brass" />
+              <StaticResource x:Key="SliderThumbBackground" ResourceKey="Ink" />
+              <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="Ink" />
+              <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="Brass" />
+              <x:Double x:Key="SliderTrackThemeHeight">3</x:Double>
+              <x:Double x:Key="SliderHorizontalThumbWidth">11</x:Double>
+              <x:Double x:Key="SliderHorizontalThumbHeight">11</x:Double>
+            </Slider.Resources>
+          </Slider>
+          <TextBlock x:Name="TimeEnd" Grid.Column="2" Classes="subtle" FontSize="11" VerticalAlignment="Center"
+                     MinWidth="36" Text="0:00" />
+        </Grid>
+      </StackPanel>
+      <!-- the pedal icon in the corner opens the pedal drawer; only what needs seeing (loading, errors) shows
+           beside it. -->
+      <DockPanel Grid.Column="2">
+        <Button x:Name="PedalButton" DockPanel.Dock="Right" Classes="icon" VerticalAlignment="Center"
+                ToolTip.Tip="pedaleira">
+          <Path Data="M 7 1 H 17 A 2 2 0 0 1 19 3 V 21 A 2 2 0 0 1 17 23 H 7 A 2 2 0 0 1 5 21 V 3 A 2 2 0 0 1 7 1 Z M 12.6 3 A 0.6 0.6 0 1 1 11.4 3 A 0.6 0.6 0 1 1 12.6 3 M 10.6 6.6 A 1.8 1.8 0 1 1 7 6.6 A 1.8 1.8 0 1 1 10.6 6.6 M 8.8 6.6 L 7.9 7.5 M 17 6.6 A 1.8 1.8 0 1 1 13.4 6.6 A 1.8 1.8 0 1 1 17 6.6 M 15.2 6.6 L 14.3 7.5 M 5 10 H 19 M 5 11 H 4 V 13 H 5 M 19 11 H 20 V 13 H 19 M 8.3 11.2 L 7.6 11.8 L 8.3 12.4 M 16.3 11.2 L 15.6 11.8 L 16.3 12.4 M 8.5 14 H 15.5 A 1 1 0 0 1 16.5 15 V 20 A 1 1 0 0 1 15.5 21 H 8.5 A 1 1 0 0 1 7.5 20 V 15 A 1 1 0 0 1 8.5 14 Z" />
+        </Button>
+        <TextBlock x:Name="StatusText" Classes="faint" HorizontalAlignment="Right" VerticalAlignment="Center"
+                   Margin="0,0,12,0" TextTrimming="CharacterEllipsis" />
+      </DockPanel>
+    </Grid>
+  </Grid>
+</Window>

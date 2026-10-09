@@ -1,0 +1,122 @@
+using AlphaSkia;
+using AlphaTab;
+using BridgeImage = AlphaTab.Platform.Skia.AlphaSkiaBridge.AlphaSkiaImage;
+using AlphaTab.Rendering;
+using TabJam.Audio;
+using TabJam.Songsterr;
+
+namespace TabJam;
+
+// `TabJam --selftest <outdir>` checks the pieces without a window: songsterr to Score, the
+// renderer on Linux, the pitch detector on synthetic strings and the SDL device list.
+internal static class SelfTest
+{
+    public static async Task<int> RunAsync(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var failures = 0;
+
+        var song = await new SongsterrClient().LoadAsync(439171);
+        var settings = Settings();
+        var score = ScoreBuilder.Build(song, settings);
+        Console.WriteLine($"score: {score.Title} / {score.Artist}, {score.Tracks.Count} tracks, {score.MasterBars.Count} bars");
+
+        var track = song.Meta.PopularTrack;
+        var png = Path.Combine(outDir, "render.png");
+        var size = RenderPng(score, settings, track, png);
+        Console.WriteLine($"render: track {track} '{score.Tracks[track].Name}' {size.w}x{size.h} -> {png}");
+        if (size.h < 200) failures++;
+
+        // a plucked string: fundamental plus decaying harmonics, the shape YIN has to cope with.
+        foreach (var (name, freq) in new[] { ("E2", 82.41), ("A2", 110.0), ("G3", 196.0), ("E4", 329.63), ("B4", 493.88) })
+        {
+            var frame = Pluck(freq, 44100, Yin.Frame);
+            var r = Yin.Detect(frame, 44100, new float[Yin.TauMax]);
+            var midi = (int)Math.Round(r.Midi);
+            var ok = Music.NoteName(midi) == name;
+            if (!ok) failures++;
+            Console.WriteLine($"yin: {name} {freq} Hz -> {r.Freq:F2} Hz {Music.NoteName(midi)} conf {r.Confidence:F2} {(ok ? "ok" : "FAIL")}");
+        }
+
+        foreach (var (id, devName) in Sdl.RecordingDevices()) Console.WriteLine($"input {id}: {devName}");
+
+        Console.WriteLine(failures == 0 ? "selftest ok" : $"selftest: {failures} failures");
+        return failures == 0 ? 0 : 1;
+    }
+
+    // `TabJam --listen <device name part> <seconds>` prints what the tracker hears on one input.
+    public static int Listen(string namePart, int seconds)
+    {
+        var device = Sdl.RecordingDevices().FirstOrDefault(d => d.Name.Contains(namePart, StringComparison.OrdinalIgnoreCase));
+        if (device.Name == null)
+        {
+            Console.WriteLine($"no input matching '{namePart}'");
+            return 1;
+        }
+        Console.WriteLine($"listening to {device.Name} for {seconds}s");
+        double peak = 0;
+        using var input = new SdlInput(device.Id, InputChannel.Mix);
+        input.Frame += f => peak = Math.Max(peak, f.Rms);
+        input.Note += n => Console.WriteLine($"{n.Time.TotalSeconds,7:F3}s {n.Name,-4} {n.Cents,+5:+0;-0}¢ conf {n.Confidence:F2}");
+        Thread.Sleep(seconds * 1000);
+        Console.WriteLine($"peak rms {peak:F4}");
+        return 0;
+    }
+
+    public static Settings Settings()
+    {
+        var s = new Settings();
+#pragma warning disable CS0618 // the web version picks the view through it too
+        s.Display.StaveProfile = StaveProfile.Tab;
+#pragma warning restore CS0618
+        s.Display.Scale = 1.05;
+        s.Core.UseWorkers = false;
+        ScoreBuilder.ShowSections(s);
+        return s;
+    }
+
+    private static (int w, int h) RenderPng(AlphaTab.Model.Score score, Settings settings, int track, string path)
+    {
+        var renderer = new ScoreRenderer(settings) { Width = 1200 };
+        var parts = new List<RenderFinishedEventArgs>();
+        double totalW = 0, totalH = 0;
+        renderer.PartialLayoutFinished.On(r => renderer.RenderResult(r.Id));
+        renderer.PartialRenderFinished.On(r => parts.Add(r));
+        renderer.RenderFinished.On(r =>
+        {
+            totalW = r.TotalWidth;
+            totalH = r.TotalHeight;
+        });
+        renderer.Error.On(e => Console.WriteLine("render error: " + e));
+        renderer.RenderScore(score, [track]);
+
+        // only the first systems: enough to look at, small enough to open.
+        var h = (int)Math.Min(totalH, 1400);
+        using var canvas = new AlphaSkiaCanvas();
+        canvas.BeginRender((int)totalW, h, 1);
+        canvas.Color = AlphaSkiaCanvas.RgbaToColor(21, 17, 13, 255);
+        canvas.FillRect(0, 0, (float)totalW, h);
+        foreach (var p in parts)
+        {
+            if (p.RenderResult is not BridgeImage img) continue;
+            using (img)
+                canvas.DrawImage(img.Image, (float)p.X, (float)p.Y, (float)p.Width, (float)p.Height);
+        }
+        using var result = canvas.EndRender()!;
+        File.WriteAllBytes(path, result.ToPng()!);
+        return ((int)totalW, (int)totalH);
+    }
+
+    private static float[] Pluck(double freq, int rate, int length)
+    {
+        var x = new float[length];
+        for (var i = 0; i < length; i++)
+        {
+            var t = (double)i / rate;
+            double v = 0;
+            for (var h = 1; h <= 6; h++) v += Math.Sin(2 * Math.PI * freq * h * t) / (h * 1.5);
+            x[i] = (float)(0.3 * v * Math.Exp(-t * 3));
+        }
+        return x;
+    }
+}

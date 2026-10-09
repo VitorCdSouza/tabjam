@@ -1,0 +1,225 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="TabJam.App"
+             RequestedThemeVariant="Dark">
+
+    <!-- fretdeck's palette and look (fretdeck/internal/ui/styles.go): a terminal background, brass
+         for the accent, a warm off white for text, flat controls in a monospace font. -->
+    <Application.Resources>
+        <Color x:Key="BgColor">#232627</Color>
+        <Color x:Key="RowColor">#332C23</Color>
+        <Color x:Key="FaintColor">#5C5348</Color>
+        <Color x:Key="SubtleColor">#A2968A</Color>
+        <Color x:Key="InkColor">#EDE6D8</Color>
+        <Color x:Key="BrassColor">#D9A441</Color>
+        <Color x:Key="SageColor">#8FBF6F</Color>
+        <Color x:Key="RustColor">#D9603F</Color>
+        <Color x:Key="CopperColor">#CF8B4C</Color>
+
+        <SolidColorBrush x:Key="Bg" Color="{StaticResource BgColor}" />
+        <SolidColorBrush x:Key="Row" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="Faint" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="Subtle" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="Ink" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="Brass" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="Sage" Color="{StaticResource SageColor}" />
+        <SolidColorBrush x:Key="Rust" Color="{StaticResource RustColor}" />
+        <SolidColorBrush x:Key="Copper" Color="{StaticResource CopperColor}" />
+
+        <FontFamily x:Key="ContentControlThemeFontFamily">Noto Sans Mono, DejaVu Sans Mono, monospace</FontFamily>
+
+        <!-- buttons are words: subtle, brass under the pointer, no box. -->
+        <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ButtonForeground" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="{StaticResource FaintColor}" />
+
+        <!-- a toggle is a tab: a thin faint bar under it, the thick brass one when on. -->
+        <SolidColorBrush x:Key="ToggleButtonBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForeground" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedDisabled" Color="{StaticResource FaintColor}" />
+
+        <!-- a text field is the line it is typed on. -->
+        <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+        <SolidColorBrush x:Key="TextControlForeground" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="TextControlForegroundFocused" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="{StaticResource RowColor}" />
+
+        <!-- a picker is its value and a caret, the list opens on the background. -->
+        <SolidColorBrush x:Key="ComboBoxBackground" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxBackgroundUnfocused" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="Transparent" />
+        <SolidColorBrush x:Key="ComboBoxForeground" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ComboBoxForegroundDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ComboBoxDropDownGlyphForeground" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="ComboBoxDropDownGlyphForegroundDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="{StaticResource BgColor}" />
+        <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemForeground" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemForegroundPointerOver" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemForegroundSelected" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemForegroundSelectedPointerOver" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPressed" Color="{StaticResource RowColor}" />
+        <Thickness x:Key="ComboBoxBorderThemeThickness">0,0,0,1</Thickness>
+        <Thickness x:Key="ComboBoxDropdownBorderThickness">1</Thickness>
+
+        <!-- a knob is a hairline with brass up to its value. -->
+        <SolidColorBrush x:Key="SliderTrackFill" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="SliderTrackFillPressed" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="SliderTrackFillDisabled" Color="{StaticResource RowColor}" />
+        <SolidColorBrush x:Key="SliderTrackValueFill" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="SliderTrackValueFillDisabled" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="SliderThumbBackground" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="{StaticResource InkColor}" />
+        <SolidColorBrush x:Key="SliderThumbBackgroundDisabled" Color="{StaticResource FaintColor}" />
+        <x:Double x:Key="SliderTrackThemeHeight">2</x:Double>
+        <x:Double x:Key="SliderHorizontalThumbWidth">8</x:Double>
+        <x:Double x:Key="SliderHorizontalThumbHeight">14</x:Double>
+        <CornerRadius x:Key="SliderThumbCornerRadius">1</CornerRadius>
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme>
+            <FluentTheme.Palettes>
+                <ColorPaletteResources x:Key="Dark" Accent="#D9A441" />
+            </FluentTheme.Palettes>
+        </FluentTheme>
+
+        <Style Selector="Window">
+            <Setter Property="Background" Value="{StaticResource Bg}" />
+            <Setter Property="FontFamily" Value="{StaticResource ContentControlThemeFontFamily}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        </Style>
+
+        <!-- the small caps title a section opens with. -->
+        <Style Selector="TextBlock.head">
+            <Setter Property="Foreground" Value="{StaticResource Brass}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="LetterSpacing" Value="0.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.faint">
+            <Setter Property="Foreground" Value="{StaticResource Faint}" />
+        </Style>
+        <Style Selector="TextBlock.subtle">
+            <Setter Property="Foreground" Value="{StaticResource Subtle}" />
+        </Style>
+        <Style Selector="TextBlock.brand">
+            <Setter Property="Foreground" Value="{StaticResource Brass}" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+
+        <Style Selector="Button, ToggleButton">
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="ToggleButton">
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="8,3,8,4" />
+        </Style>
+        <Style Selector="ToggleButton:checked">
+            <Setter Property="BorderThickness" Value="0,0,0,2" />
+            <Setter Property="Padding" Value="8,3,8,3" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+        <!-- brackets around a key, as fretdeck writes its key hints: `[d] apagar`. -->
+        <Style Selector="Button.key">
+            <Setter Property="Foreground" Value="{StaticResource Brass}" />
+        </Style>
+        <!-- an action worth seeing: brass, bold. -->
+        <Style Selector="Button.primary">
+            <Setter Property="Foreground" Value="{StaticResource Brass}" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+        <Style Selector="Button.primary:disabled /template/ ContentPresenter">
+            <Setter Property="Foreground" Value="{StaticResource Faint}" />
+        </Style>
+
+        <Style Selector="TextBox">
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="CaretBrush" Value="{StaticResource Brass}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0,4" />
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+        <Style Selector="ComboBox">
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="0,3,6,4" />
+        </Style>
+        <Style Selector="ComboBoxItem">
+            <Setter Property="CornerRadius" Value="0" />
+        </Style>
+        <Style Selector="ProgressBar">
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Background" Value="{StaticResource Row}" />
+            <Setter Property="Foreground" Value="{StaticResource Sage}" />
+            <Setter Property="MinHeight" Value="3" />
+            <Setter Property="Height" Value="3" />
+        </Style>
+        <Style Selector="ToolTip">
+            <Setter Property="Background" Value="{StaticResource Bg}" />
+            <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Foreground" Value="{StaticResource Subtle}" />
+        </Style>
+    </Application.Styles>
+</Application>

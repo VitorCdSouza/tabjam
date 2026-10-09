@@ -1,0 +1,131 @@
+# TabJam
+
+Practice guitar over Songsterr tabs, with the app listening to the pedalboard
+and comparing what is played with the tab.
+
+.NET 10, Avalonia 12 and alphaTab 1.8.4 for .NET. The tab is drawn by
+alphaTab's Skia renderer (every symbol), the synth plays in process, and audio
+goes through SDL3, which talks to PipeWire natively. TabJam began as a web app
+(Go and React); this native app replaced it.
+
+## Running
+
+```sh
+dotnet run --project src/TabJam                 # reopens the song and track open at the last close
+dotnet run --project src/TabJam -- --play       # and starts playing once ready
+dotnet run --project src/TabJam -- 16530 --play --snapshot /tmp/shot.png   # saves the window 3x, then closes
+dotnet run --project src/TabJam -- --selftest /tmp/tabjam-selftest
+dotnet run --project src/TabJam -- --listen "USB Composite" 10
+dotnet run --project src/TabJam -- --pedal-sim            # the pedal panel on a simulated Tank-G
+dotnet run --project src/TabJam -- --pedal-selftest
+dotnet run --project src/TabJam -- --pedal-probe          # reads (only) from the real pedal
+dotnet run --project src/TabJam -- --pedal-hwtest         # writes 2A and up, then puts them back
+```
+
+`--snapshot <png>` renders the window itself to `<png>-1..3.png`, 150 ms apart,
+7 s after it opens, then closes it: a look at the UI that cannot catch other
+windows the way a screen capture can.
+
+`--selftest` loads a song from Songsterr, renders the popular track to
+`render.png`, runs the pitch detector on synthetic strings and lists the
+inputs SDL sees. `--listen` prints the notes the tracker hears on one input.
+`--pedal-selftest` checks the Tank-G frames against `tools/tank-g/mv.py` and the
+M-EFCS captures, then the client against the simulator, its guards included.
+`--pedal-probe` prints the version, the active preset register, the live block
+and the 36 stored presets, without writing anything. `--pedal-hwtest` loads,
+edits, saves, saves to, swaps and bypasses on the real pedal, never on 1A, and
+restores the presets it touched from a backup it takes first
+(`~/.local/share/tabjam/tank-g/auto-hwtest-*.bin`), then loads 1A.
+
+Needs `SDL3`, `pipewire` and `alsa-lib` from the system (`libSDL3.so.0`,
+`libasound.so.2`).
+
+## Layout
+
+```
+src/TabJam/
+├── AlphaTabAvalonia/   alphaTab's UI facade for Avalonia (port of its WPF one)
+├── Audio/              SDL3 interop, synth output, input and YIN pitch tracker
+├── Pedal/              Tank-G: frame codec, ALSA rawmidi port, client, simulator
+├── Songsterr/          client with disk cache, JSON shapes, Score builder
+├── MainWindow.axaml    prototype window
+└── PedalPanel.axaml    the pedal panel, on the right of the window
+tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
+```
+
+- The look follows fretdeck (`fretdeck/internal/ui/styles.go`): its palette on
+  a terminal background, a monospace font, flat controls, tabs with a bar under
+  them, brass section heads. The bottom bar is a player bar in Spotify's layout
+  (song, play/pause over the seek bar, pedal drawer). The palette and the
+  Fluent overrides live in `App.axaml`; code reads a brush with `App.Brush`.
+- The window icon is `Assets/tabjam.png`, rendered from `Assets/tabjam.svg`:
+  `magick -background none -density 384 tabjam.svg -resize 256x256 -depth 8 tabjam.png`.
+- `Songsterr/ScoreBuilder.cs` began as a port of the web app's Songsterr to
+  alphaTab converter.
+- Songsterr numbers are read as double: drum notes carry half-step strings.
+- The cache lives in `~/.cache/tabjam` (or `$XDG_CACHE_HOME/tabjam`).
+- `Audio/PitchDetector.cs` is a port of fretdeck's `pitch.py`, same constants.
+- alphaSkia hands out premultiplied RGBA; read as BGRA the colors swap.
+- Container updates run inline on the UI thread: alphaTab appends the canvas
+  and then looks for its parent in the same call.
+- The synth's samples come back through the UI thread (alphaTab's worker
+  design), so the output ring holds two buffer times.
+- `Pedal/TankG.cs` writes the preset table one preset at a time and never its
+  `A5 5A` header, and edits nothing while the sounding preset is unknown.
+  Every preset is editable, 1A included (it was locked until the protocol had
+  been checked on the pedal).
+- In bypass the live block reads all zero: the panel keeps the preset's values
+  on screen and edits nothing until the preset is loaded again, and the client
+  never stores an all-zero block.
+- The pedal port is the ALSA card named "USB Composite Device" with a `midi0`
+  (`/proc/asound/cards`); `TABJAM_PEDAL_PORT=hw:N,0,0` overrides the search.
+  The port is exclusive: while the app holds it, `--pedal-probe` and `amidi`
+  get "Device or resource busy".
+- The first write of a session to the stored presets is preceded by a copy of
+  all 36 in `~/.local/share/tabjam/tank-g/auto-*.bin` (`$XDG_DATA_HOME`).
+
+## Status (2026-10-09)
+
+Working and verified on this machine:
+
+- Songsterr search (sidebar, as in the web app), open by id or link,
+  track picker, the tab rendered by alphaTab with every symbol.
+- Playback through SDL3/PipeWire with the animated beat cursor (driven frame by
+  frame, see `AlphaTabAvalonia/ControlContainer.cs`), click on a beat to seek.
+- Listening on the pedalboard input: YIN tracker, played note against the
+  notes of the beat under the cursor, octave tolerant.
+
+- The pedal panel (a drawer over the right of the tab, opened by the pedal icon in the player bar): the sounding preset, bank 1–9
+  and A–D to load one, the six blocks with on/off and knobs sent live, Save,
+  Save to, Swap, Bypass, backup of the 36 presets to a file and restore of
+  2A–9D from one. It polls the active preset register and the live block once
+  a second, so footswitch changes and bypass show up. Checked on the Tank-G
+  with `--pedal-probe` and `--pedal-hwtest`, and by hand in the panel.
+
+Not done yet: the rest of the web app's player UI (mixer, fretboard, section map,
+loop and Shift+click, speed, trainer, metronome, count-in, capo, transposition,
+view and layout toggles, help), the wait mode for listening, preferences, and
+packaging.
+
+## Next: the pedal panel by hand
+
+The panel works on the Tank-G. What is left to check by hand, on 2A and up:
+
+1. The knob ranges, still guessed (in `Pedal/TankGPreset.cs`, from the manual
+   and the factory presets, as the editor's were not captured): turn each knob
+   on the pedal to its ends in LIVE mode and read the live block with
+   `--pedal-probe`, which also shows whether LIVE mode knobs reach that block.
+2. Which register bank byte is the one that flashes while BANK± is pressed
+   on the pedal (the two are equal otherwise); bytes 18–20 of a preset.
+
+Later: amp capture and IR upload (the slot mapping is a hypothesis).
+
+Rules for testing against the real pedal:
+
+- Preset **1A** is the one in use. The app may edit it on the user's request;
+  tests and experiments go on 2A and up (`--pedal-hwtest` never touches 1A).
+- Never send Factory Restore.
+- `tools/tank-g/backups/presets-20261009-before-import.bin` is a full backup of
+  the 36 presets (758 bytes, the table at space 04 address 0).
+- The pedal is unavailable to Linux while it is passed through to the Windows
+  VM (`win11`); `amidi -l` lists it when it is back.

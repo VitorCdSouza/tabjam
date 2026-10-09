@@ -1,0 +1,128 @@
+using AlphaTab;
+using AlphaTab.Model;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Color = Avalonia.Media.Color;
+
+namespace TabJam.AlphaTabAvalonia;
+
+// hosts alphaTab: a ScrollViewer around a Grid that holds the notation canvas and the cursor layer.
+public sealed class AlphaTabView : UserControl
+{
+    private readonly ScrollViewer _scrollViewer;
+    private Score? _score;
+    private IList<double> _trackIndexes = [];
+
+    public Settings Settings { get; }
+    public AlphaTabApiBase<AlphaTabView> Api { get; }
+
+    public IBrush BarCursorFill { get; set; } = new SolidColorBrush(Color.FromArgb(15, 217, 164, 65));
+    public IBrush SelectionFill { get; set; } = new SolidColorBrush(Color.FromArgb(33, 147, 169, 140));
+
+    // the beat playing, outlined over the notation as songsterr does: round on top, pointed at the bottom. it
+    // glides with alphaTab's (unpainted) beat cursor; only its outline is drawn, so the strings show through.
+    private readonly Avalonia.Controls.Shapes.Path _played = new()
+    {
+        // brass, the theme's accent, as the bar numbers.
+        Stroke = new SolidColorBrush(Color.FromRgb(217, 164, 65)),
+        StrokeThickness = 2,
+        StrokeJoin = PenLineJoin.Round,
+        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
+        IsHitTestVisible = false,
+        IsVisible = false,
+        ZIndex = 1,
+    };
+    private Control? _beatCursor;
+    private Size _outlineSize;
+
+    public ScrollViewer ScrollViewer => _scrollViewer;
+
+    public AlphaTabView(Settings settings)
+    {
+        Settings = settings;
+        var sheet = new Grid
+        {
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
+            Children = { _played },
+        };
+        _scrollViewer = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            Content = sheet,
+        };
+        Content = _scrollViewer;
+        Api = new AlphaTabApiBase<AlphaTabView>(new AvaloniaUiFacade(_scrollViewer), this);
+
+        Api.Renderer.PreRender.On(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() => _played.IsVisible = false));
+        // alphaTab puts its cursor back after a new layout; the outline follows once it has.
+        Api.PostRenderFinished.On(() => Avalonia.Threading.Dispatcher.UIThread.Post(PlaceAtBeatCursor));
+    }
+
+    // the outline goes wherever alphaTab puts its beat cursor: gliding while playing, jumping on a click or a
+    // seek. the glide is the cursor's translate transform, moved every frame by ControlContainer.
+    internal void FollowBeatCursor(Control cursor)
+    {
+        _beatCursor = cursor;
+        cursor.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RenderTransformProperty && e.NewValue is TranslateTransform glide)
+                glide.PropertyChanged += (_, g) =>
+                {
+                    if (g.Property == TranslateTransform.XProperty) PlaceAtBeatCursor();
+                };
+            if (e.Property == Canvas.LeftProperty || e.Property == Canvas.TopProperty || e.Property == HeightProperty)
+                PlaceAtBeatCursor();
+        };
+    }
+
+    private void PlaceAtBeatCursor()
+    {
+        var lookup = Api.Renderer.BoundsLookup;
+        if (_beatCursor is not { } c || lookup?.IsFinished != true) return;
+        var left = Canvas.GetLeft(c);
+        var top = Canvas.GetTop(c);
+        if (double.IsNaN(left) || double.IsNaN(top)) return;
+        var x = left + ((c.RenderTransform as TranslateTransform)?.X ?? 0);
+
+        // the cursor rests on the notes of the beat it glides from and spans its bar, so that point is in the beat.
+        var beat = lookup.GetBeatAtPos(left + 0.5, top + (double.IsNaN(c.Height) ? 0 : c.Height / 2));
+        if (beat == null || lookup.FindBeat(beat) is not { } from)
+        {
+            _played.IsVisible = false;
+            return;
+        }
+        // the beat's visual bounds span the staff lines; the outline reaches 6 past them and is 24 wide, room for
+        // two digits.
+        var staff = from.VisualBounds;
+        var w = Math.Max(staff.W + 8, 24);
+        var h = staff.H + 12;
+        if (_outlineSize != new Size(w, h))
+        {
+            // the stroke sits 1 inside the shape's box.
+            _outlineSize = new Size(w, h);
+            var r = w / 2 - 1;
+            var tip = w * 0.45;
+            _played.Data = Geometry.Parse(FormattableString.Invariant(
+                $"M 1,{r + 1} A {r},{r} 0 0 1 {w - 1},{r + 1} L {w - 1},{h - 1 - tip} L {w / 2},{h - 1} L 1,{h - 1 - tip} Z"));
+        }
+        _played.Margin = new Avalonia.Thickness(x - w / 2, staff.Y - 6, 0, 0);
+        _played.IsVisible = true;
+    }
+
+    // shows the given tracks of a score; alphaTab keeps the score for playback.
+    public void Show(Score score, IList<double> trackIndexes)
+    {
+        _score = score;
+        _trackIndexes = trackIndexes;
+        RenderTracks();
+    }
+
+    internal void RenderTracks()
+    {
+        if (_score != null) Api.RenderScore(_score, _trackIndexes);
+    }
+}
