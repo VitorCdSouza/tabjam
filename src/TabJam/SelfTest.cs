@@ -27,6 +27,26 @@ internal static class SelfTest
         Console.WriteLine($"render: track {track} '{score.Tracks[track].Name}' {size.w}x{size.h} -> {png}");
         if (size.h < 200) failures++;
 
+        // chord shapes from their names, written from the low string up as chord books do; fingers after the slash.
+        int[] standard = [64, 59, 55, 50, 45, 40];
+        foreach (var (name, want) in new[]
+                 {
+                     ("C", "x32010/x32010"), ("G", "320003/210003"), ("D", "xx0232/xx0132"), ("A", "x02220/x01230"),
+                     ("E", "022100/023100"), ("Am", "x02210/x02310"), ("Em", "022000/012000"),
+                     ("Dm", "xx0231/xx0231"), ("F", "133211/134211"), ("Bm", "x24432/x13421"),
+                     ("E7", "020100/020100"), ("Am7", "x02010/x02010"), ("B", "x24442/x12341"),
+                     ("D/F#", "200232/100243"), ("E5", "022xxx/012xxx"),
+                 })
+        {
+            var shape = Chords.Shape(name, standard);
+            var got = shape == null ? "none" : string.Concat(shape.Frets.Reverse().Select(f => f < 0 ? "x" : f.ToString())) +
+                                               "/" + string.Concat(shape.Fingers.Reverse().Zip(shape.Frets.Reverse(),
+                                                   (g, f) => f < 0 ? "x" : g.ToString()));
+            var ok = got == want;
+            if (!ok) failures++;
+            Console.WriteLine($"chord: {name} -> {got} {(ok ? "ok" : $"FAIL (want {want})")}");
+        }
+
         // a plucked string: fundamental plus decaying harmonics, the shape YIN has to cope with.
         foreach (var (name, freq) in new[] { ("E2", 82.41), ("A2", 110.0), ("G3", 196.0), ("E4", 329.63), ("B4", 493.88) })
         {

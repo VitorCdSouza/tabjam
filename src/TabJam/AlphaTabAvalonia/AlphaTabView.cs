@@ -37,6 +37,26 @@ public sealed class AlphaTabView : UserControl
     private Control? _beatCursor;
     private Size _outlineSize;
 
+    private readonly Grid _sheet;
+    // the hint over a chord name, laid on the sheet like the outline; the pointer passes through it.
+    private readonly Border _hint = new()
+    {
+        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
+        Padding = new Avalonia.Thickness(10, 8),
+        // the theme's background and faint lines, as the app's tooltips.
+        Background = new SolidColorBrush(Color.FromRgb(35, 38, 39)),
+        BorderBrush = new SolidColorBrush(Color.FromRgb(92, 83, 72)),
+        BorderThickness = new Avalonia.Thickness(1),
+        IsHitTestVisible = false,
+        IsVisible = false,
+        ZIndex = 2,
+    };
+    private Beat? _hinted;
+
+    // what to show while the pointer rests on a beat's chord name; null shows nothing.
+    public Func<Beat, Control?>? ChordHint { get; set; }
+
     public ScrollViewer ScrollViewer => _scrollViewer;
 
     // raised on the UI thread once every part of a render is on screen, later than alphaTab's PostRenderFinished,
@@ -48,12 +68,14 @@ public sealed class AlphaTabView : UserControl
     public AlphaTabView(Settings settings)
     {
         Settings = settings;
-        var sheet = new Grid
+        var sheet = _sheet = new Grid
         {
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
-            Children = { _played },
+            Children = { _played, _hint },
         };
+        sheet.PointerMoved += (_, e) => HintAt(e.GetPosition(sheet));
+        sheet.PointerExited += (_, _) => HintAt(null);
         _scrollViewer = new ScrollViewer
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
@@ -63,7 +85,11 @@ public sealed class AlphaTabView : UserControl
         Content = _scrollViewer;
         Api = new AlphaTabApiBase<AlphaTabView>(new AvaloniaUiFacade(_scrollViewer), this);
 
-        Api.Renderer.PreRender.On(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() => _played.IsVisible = false));
+        Api.Renderer.PreRender.On(_ => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _played.IsVisible = false;
+            HintAt(null);
+        }));
         // alphaTab puts its cursor back after a new layout; the outline follows once it has.
         Api.PostRenderFinished.On(() => Avalonia.Threading.Dispatcher.UIThread.Post(PlaceAtBeatCursor));
     }
@@ -117,6 +143,50 @@ public sealed class AlphaTabView : UserControl
         }
         _played.Margin = new Avalonia.Thickness(x - w / 2, staff.Y - 6, 0, 0);
         _played.IsVisible = true;
+    }
+
+    // a chord name sits over its beat, between the top of its system and the staff lines; the hint opens under it
+    // when the pointer is on it, and stays on the sheet's right edge.
+    private void HintAt(Point? at)
+    {
+        var found = at is { } p ? ChordAt(p) : null;
+        if (found?.Beat == _hinted) return;
+        _hinted = found?.Beat;
+        if (found is not { } f || ChordHint?.Invoke(f.Beat) is not { } content)
+        {
+            _hint.IsVisible = false;
+            _hint.Child = null;
+            return;
+        }
+        _hint.Child = content;
+        _hint.Measure(Size.Infinity);
+        var x = Math.Max(0, Math.Min(f.Left, _sheet.Bounds.Width - _hint.DesiredSize.Width - 4));
+        _hint.Margin = new Avalonia.Thickness(x, f.Bottom + 2, 0, 0);
+        _hint.IsVisible = true;
+    }
+
+    private (Beat Beat, double Left, double Bottom)? ChordAt(Point p)
+    {
+        var lookup = Api.Renderer.BoundsLookup;
+        if (lookup?.IsFinished != true) return null;
+        foreach (var system in lookup.StaffSystems)
+        {
+            var r = system.RealBounds;
+            if (p.Y < r.Y || p.Y > r.Y + r.H) continue;
+            foreach (var master in system.Bars)
+            foreach (var bar in master.Bars)
+            foreach (var beat in bar.Beats)
+            {
+                if (beat.Beat.Chord?.Name is not { Length: > 0 } name) continue;
+                // the name is drawn from the beat's left in the effect font, about 7 wide a letter.
+                var left = beat.VisualBounds.X - 4;
+                var right = beat.VisualBounds.X + name.Length * 7 + 8;
+                var lines = beat.VisualBounds.Y;
+                if (p.X >= left && p.X <= right && p.Y < lines)
+                    return (beat.Beat, left, lines);
+            }
+        }
+        return null;
     }
 
     // shows the given tracks of a score; alphaTab keeps the score for playback.

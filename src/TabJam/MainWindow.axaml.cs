@@ -18,6 +18,8 @@ public partial class MainWindow : Window
     private static IBrush Sage => App.Brush("Sage");
     private static IBrush Rust => App.Brush("Rust");
     private static IBrush Faint => App.Brush("Faint");
+    private static IBrush Subtle => App.Brush("Subtle");
+    private static IBrush Ink => App.Brush("Ink");
 
     private readonly SongsterrClient _songsterr = new();
     private readonly AlphaTabView _sheet;
@@ -70,7 +72,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        _sheet = new AlphaTabView(CreateSettings());
+        _sheet = new AlphaTabView(CreateSettings()) { ChordHint = ChordHint };
         SheetHost.Content = _sheet;
 
         var api = _sheet.Api;
@@ -265,6 +267,8 @@ public partial class MainWindow : Window
     private static Settings CreateSettings()
     {
         var s = new Settings();
+        NoTabClefCanvas.Register();
+        s.Core.Engine = NoTabClefCanvas.Engine;
         s.Display.Scale = 1.05;
 #pragma warning disable CS0618 // the web version picks the view through it too
         s.Display.StaveProfile = StaveProfile.Tab;
@@ -320,7 +324,11 @@ public partial class MainWindow : Window
 
         if (q.Contains("songsterr.com/", StringComparison.OrdinalIgnoreCase))
         {
-            if (SongsterrClient.ParseSongId(q) is { } linked) await OpenAsync(linked);
+            if (SongsterrClient.ParseSongId(q) is { } linked)
+            {
+                SetSearch(false);
+                await OpenAsync(linked);
+            }
             else ShowSearchStatus("não achei o id da música (-s<número>) nesse link", error: true);
             return;
         }
@@ -432,8 +440,35 @@ public partial class MainWindow : Window
         };
         if (r.Tracks != null) ToolTip.SetTip(button, $"{r.Artist} · {instruments.Long}");
         if (r.SongId == _songId) button.Classes.Add("selected");
-        button.Click += async (_, _) => await OpenAsync(r.SongId, r);
+        // picking a song closes the search, so the sheet it opens is in full view.
+        button.Click += async (_, _) =>
+        {
+            SetSearch(false);
+            await OpenAsync(r.SongId, r);
+        };
         return button;
+    }
+
+    // the chord under the pointer: its name, how to hold it in the track's tuning and which finger is which.
+    private static Control ChordHint(AlphaTab.Model.Beat beat)
+    {
+        var name = beat.Chord!.Name;
+        var tuning = beat.Voice.Bar.Staff.StringTuning.Tunings.Select(t => (int)t).ToList();
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(new TextBlock { Text = name, FontWeight = Avalonia.Media.FontWeight.Bold, Foreground = Ink });
+        if (Chords.Shape(name, tuning) is { } shape)
+        {
+            panel.Children.Add(new ChordDiagram(shape) { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left });
+            panel.Children.Add(new TextBlock
+            {
+                Text = "1 indicador · 2 médio\n3 anelar · 4 mínimo", Foreground = Subtle, FontSize = 11,
+            });
+        }
+        else
+        {
+            panel.Children.Add(new TextBlock { Text = "não sei montar esse acorde", Foreground = Subtle, FontSize = 11 });
+        }
+        return panel;
     }
 
     // "6g 1b bat", short as fretdeck's source tags so the artist keeps the room; the row's tooltip

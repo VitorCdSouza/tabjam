@@ -194,6 +194,9 @@ public static partial class ScoreBuilder
         // songsterr frets are already relative to the song's own capo; ours shifts them further.
         var fretShift = isDrums ? 0 : options.Transpose + (int)(part.Capo ?? 0) - (int)staff.Capo;
 
+        // alphaTab chains each voice into the same voice of the next bar, so every bar needs as many voices as the
+        // fullest one; songsterr leaves a second voice out of the bars that do not use it.
+        var voiceCount = Math.Max(1, part.Measures.Max(m => m.Voices?.Count ?? 0));
         var dynamics = DynamicValue.F;
         for (var i = 0; i < keys.Count; i++)
         {
@@ -206,16 +209,12 @@ public static partial class ScoreBuilder
             staff.AddBar(bar);
 
             var voices = i < part.Measures.Count ? part.Measures[i].Voices ?? [] : [];
-            if (voices.Count == 0)
+            for (var v = 0; v < voiceCount; v++)
             {
-                bar.AddVoice(EmptyVoice());
-                continue;
-            }
-            foreach (var sv in voices)
-            {
+                var sv = v < voices.Count ? voices[v] : null;
                 var voice = new Voice();
                 bar.AddVoice(voice);
-                if (sv.Beats is not { Count: > 0 })
+                if (sv?.Beats is not { Count: > 0 })
                 {
                     voice.AddBeat(EmptyBeat());
                     continue;
@@ -231,13 +230,6 @@ public static partial class ScoreBuilder
         Tuning.GetDefaultTuningFor(strings)?.Tunings.ToList() ?? [64, 59, 55, 50, 45, 40];
 
     private static Beat EmptyBeat() => new() { IsEmpty = true, Duration = Duration.Whole };
-
-    private static Voice EmptyVoice()
-    {
-        var voice = new Voice();
-        voice.AddBeat(EmptyBeat());
-        return voice;
-    }
 
     private static Duration ToDuration(double type) => (int)type switch
     {

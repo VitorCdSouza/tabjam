@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace TabJam.Songsterr;
 
 // the fields of songsterr's JSON the app uses; the names were surveyed from real files by the web version.
@@ -45,7 +48,7 @@ public sealed record SNote(
     string? Harmonic,
     double? HarmonicFret,
     string? LeftHandVibrato,
-    bool Tremolo);
+    [property: JsonConverter(typeof(Flag))] bool Tremolo);
 
 public sealed record SText(string? Text);
 
@@ -66,7 +69,7 @@ public sealed record SBeat(
     SDirection? BrushStroke,
     SDirection? Arpeggio,
     double? UpStroke,
-    bool Tremolo,
+    [property: JsonConverter(typeof(Flag))] bool Tremolo,
     SBend? TremoloBar,
     string? VibratoWithTremoloBar,
     string? GradualVelocity,
@@ -104,3 +107,23 @@ public sealed record SongsterrPart(
     SAutomations? Automations);
 
 public sealed record LoadedSong(SongMeta Meta, List<SongsterrPart> Parts);
+
+// a mark songsterr writes as true, or on some files as its details ("tremolo": [1, 32]); either way it is there.
+public sealed class Flag : JsonConverter<bool>
+{
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.True: return true;
+            case JsonTokenType.False or JsonTokenType.Null: return false;
+            case JsonTokenType.Number: return reader.GetDouble() != 0;
+            default:
+                reader.Skip();
+                return true;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        writer.WriteBooleanValue(value);
+}
