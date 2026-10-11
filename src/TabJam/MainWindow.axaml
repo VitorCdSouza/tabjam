@@ -162,6 +162,9 @@
             <TextBlock Text="▸" Foreground="{StaticResource Brass}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
             <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="artista, música ou link" />
           </Grid>
+          <!-- songsterr's difficulty filter: it keeps the songs with a guitar part at the level picked. -->
+          <ComboBox DockPanel.Dock="Top" x:Name="DifficultyBox" Margin="34,0,12,10" MinWidth="170"
+                    ToolTip.Tip="dificuldade da parte de guitarra" />
           <TextBlock DockPanel.Dock="Top" x:Name="SearchStatus" Margin="34,0,12,8" Classes="faint"
                      TextWrapping="Wrap" IsVisible="False" />
           <ScrollViewer Padding="6,4,10,12">

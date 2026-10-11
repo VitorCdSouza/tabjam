@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private static IBrush Faint => App.Brush("Faint");
     private static IBrush Subtle => App.Brush("Subtle");
     private static IBrush Ink => App.Brush("Ink");
+    private static IBrush Brass => App.Brush("Brass");
 
     private readonly SongsterrClient _songsterr = new();
     private readonly AlphaTabView _sheet;
@@ -45,7 +46,9 @@ public partial class MainWindow : Window
     private bool _showingHistory;
     // typing searches once the keys rest this long, so a word typed in a row is one request to songsterr.
     private readonly DispatcherTimer _typing = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    // the text and difficulty of the last search asked, so the same search twice in a row is asked once.
     private string? _searched;
+    private SearchDifficulty _difficulty;
     // set while the code moves the seek bar, so only the user's moves seek the player.
     private bool _movingSeekBar;
     private bool _seeking;
@@ -131,6 +134,15 @@ public partial class MainWindow : Window
             _searchCancel?.Cancel();
             _searched = null;
             ShowHistory();
+        };
+        DifficultyBox.ItemsSource = new[] { "qualquer dificuldade", "iniciante", "intermediário", "avançado" };
+        DifficultyBox.SelectedIndex = 0;
+        // a new level searches the text in the box again; with nothing typed the recent songs stay.
+        DifficultyBox.SelectionChanged += async (_, _) =>
+        {
+            _difficulty = (SearchDifficulty)Math.Max(0, DifficultyBox.SelectedIndex);
+            _typing.Stop();
+            await SearchAsync();
         };
         ShowHistory();
         SearchHandle.Click += (_, _) => SetSearch(!SearchDrawer.IsVisible);
@@ -319,8 +331,9 @@ public partial class MainWindow : Window
     private async Task SearchAsync()
     {
         var q = (SearchBox.Text ?? "").Trim();
-        if (q.Length == 0 || q == _searched) return;
-        _searched = q;
+        var difficulty = _difficulty;
+        if (q.Length == 0 || $"{q}\n{difficulty}" == _searched) return;
+        _searched = $"{q}\n{difficulty}";
 
         if (q.Contains("songsterr.com/", StringComparison.OrdinalIgnoreCase))
         {
@@ -338,9 +351,9 @@ public partial class MainWindow : Window
         ShowSearchStatus("buscando…");
         try
         {
-            var results = await Task.Run(() => _songsterr.SearchAsync(q, cancel.Token), cancel.Token);
+            var results = await Task.Run(() => _songsterr.SearchAsync(q, difficulty, cancel.Token), cancel.Token);
             if (cancel.IsCancellationRequested) return;
-            ShowResults(results);
+            ShowResults(results, difficulty != SearchDifficulty.Any);
             ResultsCount.Text = results.Count == 1 ? "1 música" : $"{results.Count} músicas";
             if (results.Count == 0) ShowSearchStatus($"nada encontrado para “{q}”");
             else SearchStatus.IsVisible = false;
@@ -369,11 +382,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowResults(List<SearchSong> results)
+    // `filtered` results open on the part that met the difficulty, as songsterr's do.
+    private void ShowResults(List<SearchSong> results, bool filtered)
     {
         _showingHistory = false;
         ResultsPanel.Children.Clear();
-        foreach (var r in results) ResultsPanel.Children.Add(ResultButton(r));
+        foreach (var r in results) ResultsPanel.Children.Add(ResultButton(r, filtered ? r.DefaultTrack : null));
     }
 
     // the recent songs under a "Recent searches" label; each row shows an x under the pointer that forgets it.
@@ -414,9 +428,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private Button ResultButton(SearchSong r)
+    // `track` is the part the song opens on instead of songsterr's most popular one.
+    private Button ResultButton(SearchSong r, int? track = null)
     {
         var title = new TextBlock { Classes = { "title" }, Text = r.Title, TextTrimming = TextTrimming.CharacterEllipsis };
+        var first = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        first.Children.Add(title);
+        if (r.Difficulty is { } level)
+        {
+            var dots = DifficultyDots(level);
+            Grid.SetColumn(dots, 1);
+            first.Children.Add(dots);
+        }
         var artist = new TextBlock
         {
             Classes = { "faint" }, Text = r.Artist, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -436,7 +459,7 @@ public partial class MainWindow : Window
         {
             Classes = { "result" },
             Tag = r.SongId,
-            Content = new StackPanel { Children = { title, second } },
+            Content = new StackPanel { Children = { first, second } },
         };
         if (r.Tracks != null) ToolTip.SetTip(button, $"{r.Artist} · {instruments.Long}");
         if (r.SongId == _songId) button.Classes.Add("selected");
@@ -444,9 +467,26 @@ public partial class MainWindow : Window
         button.Click += async (_, _) =>
         {
             SetSearch(false);
-            await OpenAsync(r.SongId, r);
+            await OpenAsync(r.SongId, r, track);
         };
         return button;
+    }
+
+    // eight dots with the first `level` filled, as songsterr marks a song's difficulty.
+    private static Control DifficultyDots(int level)
+    {
+        var dots = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 2,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Avalonia.Thickness(8, 0, 0, 0),
+        };
+        for (var i = 1; i <= 8; i++)
+            dots.Children.Add(new Avalonia.Controls.Shapes.Ellipse
+            {
+                Width = 4, Height = 4, Fill = i <= level ? Brass : Faint,
+            });
+        ToolTip.SetTip(dots, $"parte de guitarra com dificuldade {level} de 8");
+        return dots;
     }
 
     // the chord under the pointer: its name, how to hold it in the track's tuning and which finger is which.

@@ -25,9 +25,33 @@ public sealed record MetaTrack(
     bool IsVocalTrack,
     bool IsEmpty);
 
-public sealed record SearchSong(int SongId, string Title, string Artist, List<SearchTrack>? Tracks);
+// `DefaultTrack` is the part songsterr's search points at: with a difficulty asked, the guitar part that has it.
+public sealed record SearchSong(int SongId, string Title, string Artist, List<SearchTrack>? Tracks, int? DefaultTrack = null)
+{
+    // the dots songsterr draws beside a song: the difficulty of the part it points at when that is a guitar,
+    // else of the most viewed guitar part that has one. 1 to 8; null when no guitar part is rated.
+    public int? Difficulty
+    {
+        get
+        {
+            if (Tracks is not { } tracks) return null;
+            if (DefaultTrack is { } d && d >= 0 && d < tracks.Count && tracks[d].IsGuitar && tracks[d].Difficulty is { } own)
+                return own;
+            return tracks.Where(t => t.IsGuitar && t.Difficulty != null).MaxBy(t => t.Views)?.Difficulty;
+        }
+    }
+}
 
-public sealed record SearchTrack(string Name, string Instrument);
+public sealed record SearchTrack(string Name, string Instrument, int InstrumentId = 0, int Views = 0, int? Difficulty = null)
+{
+    // songsterr numbers instruments as General MIDI programs, whose guitars are 24 to 31.
+    public bool IsGuitar => InstrumentId is >= 24 and <= 31;
+}
+
+// songsterr's difficulty filter: beginner is a part rated 1 or 2, intermediate 3 to 5, advanced 6 and up.
+public enum SearchDifficulty { Any, Beginner, Intermediate, Advanced }
+
+public sealed record SearchPage(List<SearchSong> Records);
 
 public sealed record SBendPoint(double Position, double Tone);
 

@@ -109,7 +109,11 @@ tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
 Working and verified on this machine:
 
 - Songsterr search (sidebar, as in the web app), open by id or link,
-  track picker, the tab rendered by alphaTab with every symbol.
+  track picker, the tab rendered by alphaTab with every symbol. The search asks
+  `/api/search` as songsterr.com does, with its difficulty filter (beginner 1-2,
+  intermediate 3-5, advanced 6+ on a guitar part); each song shows its
+  difficulty as songsterr's eight dots, and a filtered result opens on the part
+  that matched.
 - Playback through SDL3/PipeWire with the animated beat cursor (driven frame by
   frame, see `AlphaTabAvalonia/ControlContainer.cs`), click on a beat to seek.
 - Listening on the pedalboard input: YIN tracker, played note against the

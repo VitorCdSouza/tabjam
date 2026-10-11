@@ -48,12 +48,16 @@ public sealed partial class SongsterrClient
         return Path.Combine(root, "tabjam");
     }
 
-    public async Task<List<SearchSong>> SearchAsync(string text, CancellationToken ct = default)
+    // asks what songsterr's own search page asks; a difficulty narrows the songs to those with a guitar part at
+    // that level, and each song then points at that part.
+    public async Task<List<SearchSong>> SearchAsync(string text, SearchDifficulty difficulty = SearchDifficulty.Any,
+        CancellationToken ct = default)
     {
-        var key = $"search/{Hash(text.ToLowerInvariant())}.json";
+        var filter = difficulty == SearchDifficulty.Any ? "" : $"&inst=guitar&difficulty={(int)difficulty - 1}";
+        var key = $"search/{Hash($"{text.ToLowerInvariant()}\n{difficulty}")}.json";
         var body = await CachedAsync(key, SearchTtl,
-            () => $"{Api}/songs?size=30&pattern={Uri.EscapeDataString(text)}", ct);
-        return JsonSerializer.Deserialize<List<SearchSong>>(body, Json) ?? [];
+            () => $"{Api}/search?pattern={Uri.EscapeDataString(text)}{filter}&size=50&from=0&more=true", ct);
+        return JsonSerializer.Deserialize<SearchPage>(body, Json)?.Records ?? [];
     }
 
     public async Task<LoadedSong> LoadAsync(int songId, CancellationToken ct = default)
