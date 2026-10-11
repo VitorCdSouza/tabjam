@@ -23,6 +23,11 @@ dotnet run --project src/TabJam -- --pedal-probe          # reads (only) from th
 dotnet run --project src/TabJam -- --pedal-hwtest         # writes 2A and up, then puts them back
 ```
 
+To install it for the desktop, with an entry in the menu that can be pinned
+to the task bar, run `tools/install.sh`. It publishes a Release build to
+`~/.local/lib/tabjam`; running it again updates that copy, and an open TabJam
+keeps running until it is closed.
+
 `--snapshot <png>` renders the window itself to `<png>-1..3.png`, 150 ms apart,
 7 s after it opens, then closes it: a look at the UI that cannot catch other
 windows the way a screen capture can.
