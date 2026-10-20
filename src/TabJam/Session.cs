@@ -3,10 +3,10 @@ using System.Text.Json;
 namespace TabJam;
 
 /// <summary>
-/// The song and track open when TabJam last ran, kept in $XDG_STATE_HOME/tabjam/session.json so the next start
+/// The song, track and view ("following" or not) open when TabJam last ran, kept in $XDG_STATE_HOME/tabjam/session.json so the next start
 /// opens them again.
 /// </summary>
-public sealed record Session(int SongId, int Track)
+public sealed record Session(int SongId, int Track, bool Following = false)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

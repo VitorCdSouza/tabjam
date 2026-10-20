@@ -50,8 +50,7 @@
       <Setter Property="Fill" Value="{StaticResource Faint}" />
     </Style>
     <!-- the tabs on the lines around the sheet that pull the drawers open: the one above the player bar
-         stands on its line, the one for the search sticks out of the sheet's left
-         line. -->
+         stands on its line, the one for the top bar hangs from its line. -->
     <Style Selector="Button.handle">
       <Setter Property="Width" Value="44" />
       <Setter Property="Height" Value="14" />
@@ -63,11 +62,48 @@
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.handle.side">
-      <Setter Property="Width" Value="14" />
-      <Setter Property="Height" Value="44" />
-      <Setter Property="CornerRadius" Value="0,6,6,0" />
-      <Setter Property="BorderThickness" Value="0,1,1,1" />
+    <Style Selector="Button.handle.down">
+      <Setter Property="CornerRadius" Value="0,0,6,6" />
+      <Setter Property="BorderThickness" Value="1,0,1,1" />
+    </Style>
+    <!-- the search as YouTube draws it: a pill that lights brass while typed in, the button on its end. -->
+    <Style Selector="Border.pill">
+      <Setter Property="Height" Value="36" />
+      <Setter Property="MinWidth" Value="260" />
+      <Setter Property="CornerRadius" Value="18" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border.pill:focus-within">
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="Button.pillgo">
+      <Setter Property="Width" Value="56" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="BorderThickness" Value="1,0,0,0" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+      <Setter Property="Background" Value="{StaticResource Row}" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.pillgo:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Faint}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+    </Style>
+    <Style Selector="Button.pillgo Path">
+      <Setter Property="Stroke" Value="{StaticResource Ink}" />
+      <Setter Property="StrokeThickness" Value="1.5" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+    </Style>
+    <Style Selector="Border.dropdown">
+      <Setter Property="Background" Value="{StaticResource Bg}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="MaxHeight" Value="540" />
+      <Setter Property="BoxShadow" Value="0 8 24 0 #A0000000" />
     </Style>
     <!-- a flat line icon in the player bar, brass while what it opens is open. -->
     <Style Selector="Button.icon">
@@ -125,20 +161,110 @@
       <Setter Property="Background" Value="{StaticResource Faint}" />
       <Setter Property="Foreground" Value="{StaticResource Bg}" />
     </Style>
+    <!-- the listening play beside it: smaller, an outline, brass while on, with a note in its corner. -->
+    <Style Selector="ToggleButton.listen">
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="CornerRadius" Value="13" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="BorderBrush" Value="{StaticResource Subtle}" />
+      <Setter Property="Foreground" Value="{StaticResource Subtle}" />
+    </Style>
+    <Style Selector="ToggleButton.listen Path">
+      <Setter Property="Fill" Value="{Binding $parent[ToggleButton].Foreground}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.listen:pointerover">
+      <Setter Property="Foreground" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="ToggleButton.listen:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="ToggleButton.listen:checked">
+      <Setter Property="Foreground" Value="{StaticResource Bg}" />
+    </Style>
+    <Style Selector="ToggleButton.listen:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Brass}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Brass}" />
+    </Style>
+    <Style Selector="ToggleButton.listen:disabled">
+      <Setter Property="Foreground" Value="{StaticResource Faint}" />
+    </Style>
+    <Style Selector="ToggleButton.listen:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
+    </Style>
+    <Style Selector="Border.notebadge">
+      <Setter Property="Width" Value="13" />
+      <Setter Property="Height" Value="13" />
+      <Setter Property="CornerRadius" Value="6.5" />
+      <Setter Property="Background" Value="{StaticResource Bg}" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Margin" Value="0,0,-5,-4" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style Selector="Border.notebadge Path">
+      <Setter Property="Fill" Value="{StaticResource Brass}" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
     <Style Selector="Slider">
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="Height" Value="20" />
     </Style>
   </Window.Styles>
 
-  <Grid RowDefinitions="*,Auto,Auto">
-    <Grid Grid.Row="0">
+  <Grid RowDefinitions="Auto,*,Auto,Auto">
+    <!-- the bar on top, which the tab hanging from its line folds away and brings back: the view on the left,
+         the search in the middle as YouTube has it, a pill with the difficulty beside it. -->
+    <Grid x:Name="TopBar" Margin="16,10,16,10">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+        <ToggleButton x:Name="NormalMode" Content="normal" IsChecked="True" ToolTip.Tip="a tablatura" />
+        <ToggleButton x:Name="FollowMode" Content="following"
+                      ToolTip.Tip="as notas da faixa descendo pelas cordas até a linha onde soam" />
+      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto" MaxWidth="760" Margin="210,0">
+        <Border x:Name="SearchPill" Classes="pill">
+          <Grid ColumnDefinitions="*,Auto">
+            <!-- the x inside the box clears it, which brings the recent songs back. -->
+            <TextBox x:Name="SearchBox" Margin="16,0,4,0" VerticalAlignment="Center"
+                     PlaceholderText="buscar artista, música ou link">
+              <TextBox.InnerRightContent>
+                <Button x:Name="ClearSearch" Classes="icon" Padding="6" Margin="0,0,2,0" VerticalAlignment="Center"
+                        ToolTip.Tip="limpar"
+                        IsVisible="{Binding #SearchBox.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <Path Data="M 0 0 L 8 8 M 8 0 L 0 8" />
+                </Button>
+              </TextBox.InnerRightContent>
+            </TextBox>
+            <Button x:Name="SearchGo" Grid.Column="1" Classes="pillgo" ToolTip.Tip="buscar">
+              <Path Data="M 6.5 1 A 5.5 5.5 0 1 1 6.5 12 A 5.5 5.5 0 1 1 6.5 1 Z M 10.5 10.5 L 15 15" />
+            </Button>
+          </Grid>
+        </Border>
+        <!-- songsterr's difficulty filter: it keeps the songs with a guitar part at the level picked. -->
+        <ComboBox x:Name="DifficultyBox" Grid.Column="1" Margin="14,0,0,0" MinWidth="170" VerticalAlignment="Center"
+                  ToolTip.Tip="dificuldade da parte de guitarra" />
+      </Grid>
+    </Grid>
+
+    <Grid Grid.Row="1" x:Name="ContentArea">
+      <Rectangle Classes="rule" Height="1" VerticalAlignment="Top" />
       <!-- the sheet keeps its width whatever the side drawers do, so opening one never lays the tab out again;
-           the 14px on the left leave room for the closed search drawer's tab. -->
-      <Grid Margin="14,0,0,0">
+           the 14px on top leave room for the tab hanging from the top bar's line. -->
+      <Grid Margin="0,15,0,0">
         <ContentControl x:Name="SheetHost" />
         <TextBlock x:Name="EmptyText" Classes="faint" HorizontalAlignment="Center" VerticalAlignment="Center"
                    Text="▸ busque uma música para abrir a tablatura" />
+        <!-- "following" draws over the sheet, which keeps rendering and following the player underneath. -->
+        <local:Highway x:Name="FollowView" IsVisible="False" />
         <!-- covers the sheet while a song downloads and lays out, so its half-drawn frames (the bar band and the
              cursor before the notes) never show. -->
         <Border x:Name="LoadingPanel" Background="{StaticResource Bg}" IsVisible="False">
@@ -149,48 +275,37 @@
           </StackPanel>
         </Border>
       </Grid>
+      <Button x:Name="TopHandle" Classes="handle down" HorizontalAlignment="Left" VerticalAlignment="Top"
+              Margin="16,0,0,0" ToolTip.Tip="busca e modo">
+        <Path x:Name="TopArrow" Data="M 0 4 L 4 0 L 8 4" />
+      </Button>
 
-      <!-- the search on the left, as the web version, drawn over the sheet; the tab standing on its edge opens
-           it on a click and closes it on the next. -->
-      <Grid ColumnDefinitions="Auto,Auto" HorizontalAlignment="Left">
-        <DockPanel x:Name="SearchDrawer" Width="310" Background="{StaticResource Bg}">
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,22,12,0">
-            <TextBlock Classes="head" Text="BUSCA" />
-            <TextBlock x:Name="ResultsCount" Grid.Column="1" Classes="faint" />
-          </Grid>
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="16,14,12,6">
-            <TextBlock Text="▸" Foreground="{StaticResource Brass}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
-            <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="artista, música ou link" />
-          </Grid>
-          <!-- songsterr's difficulty filter: it keeps the songs with a guitar part at the level picked. -->
-          <ComboBox DockPanel.Dock="Top" x:Name="DifficultyBox" Margin="34,0,12,10" MinWidth="170"
-                    ToolTip.Tip="dificuldade da parte de guitarra" />
-          <TextBlock DockPanel.Dock="Top" x:Name="SearchStatus" Margin="34,0,12,8" Classes="faint"
-                     TextWrapping="Wrap" IsVisible="False" />
-          <ScrollViewer Padding="6,4,10,12">
-            <StackPanel x:Name="ResultsPanel" />
-          </ScrollViewer>
-        </DockPanel>
-        <Grid Grid.Column="1">
-          <Rectangle Classes="rule" Width="1" HorizontalAlignment="Left" />
-          <Button x:Name="SearchHandle" Classes="handle side" VerticalAlignment="Top" Margin="0,16,0,0"
-                  ToolTip.Tip="busca">
-            <Path x:Name="SearchArrow" Data="M 4 0 L 0 4 L 4 8" />
-          </Button>
-        </Grid>
-      </Grid>
-
-      <!-- the pedal on the right, drawn over the sheet as the search on the left; the pedal icon in the player
-           bar opens and closes it. -->
-      <DockPanel x:Name="PedalDrawer" HorizontalAlignment="Right" Background="{StaticResource Bg}" IsVisible="False">
+      <!-- the pedal on the right, drawn over the sheet; the pedal icon in the player bar opens and closes it. -->
+      <DockPanel x:Name="PedalDrawer" Margin="0,1,0,0" HorizontalAlignment="Right" Background="{StaticResource Bg}"
+                 IsVisible="False">
         <Rectangle DockPanel.Dock="Left" Classes="rule" Width="1" />
         <ContentControl x:Name="PedalHost" />
       </DockPanel>
+
+      <!-- the search's list drops from the pill over whatever is under it, the recent songs while nothing is
+           typed; it is placed under the pill each time it opens. -->
+      <Border x:Name="SearchDropdown" Classes="dropdown" HorizontalAlignment="Left" VerticalAlignment="Top"
+              IsVisible="False">
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="16,8,14,0">
+            <TextBlock x:Name="SearchStatus" Classes="faint" TextWrapping="Wrap" IsVisible="False" />
+            <TextBlock x:Name="ResultsCount" Grid.Column="1" Classes="faint" />
+          </Grid>
+          <ScrollViewer Padding="6,4,10,10">
+            <StackPanel x:Name="ResultsPanel" />
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
     </Grid>
 
     <!-- the drawer over the player bar: a tab on the line pulls up the track and listening controls,
          and pushes them back down on the next click. -->
-    <StackPanel Grid.Row="1">
+    <StackPanel Grid.Row="2">
       <Grid>
         <Rectangle Classes="rule" Height="1" VerticalAlignment="Bottom" />
         <Button x:Name="InfoHandle" Classes="handle" HorizontalAlignment="Left" Margin="16,0,0,0"
@@ -224,7 +339,7 @@
     </StackPanel>
     <!-- transport under the tab, laid out as a player bar: the song on the left, play/pause over the
          seek bar in the middle, loading and errors in the corner. -->
-    <Grid Grid.Row="2" ColumnDefinitions="*,2*,*" Margin="16,8,12,8">
+    <Grid Grid.Row="3" ColumnDefinitions="*,2*,*" Margin="16,8,12,8">
       <StackPanel VerticalAlignment="Center" Spacing="2">
         <TextBlock x:Name="NowTitle" FontWeight="Bold" TextTrimming="CharacterEllipsis" Text="—" />
         <TextBlock x:Name="NowArtist" Classes="faint" TextTrimming="CharacterEllipsis" />
@@ -232,8 +347,8 @@
       <StackPanel Grid.Column="1" MaxWidth="640" Margin="24,0" Spacing="2">
         <!-- drawn shapes instead of ▶/❚❚ glyphs, whose font metrics push them off the circle's center;
              the triangle sits 1px right so it looks centered. -->
-        <!-- the play button keeps the center; the wait for the played note sits to its right, on the input it
-             listens to, the same one as the drawer's. -->
+        <!-- the play button keeps the center; the listening play sits to its right, on the input it listens to,
+             the same one as the drawer's. It is "following"'s only: "normal" plays without listening. -->
         <Grid ColumnDefinitions="*,Auto,*">
           <Button x:Name="PlayButton" Grid.Column="1" Classes="play" IsEnabled="False">
             <Panel>
@@ -241,10 +356,20 @@
               <Path x:Name="PauseIcon" Data="M0,0 H3.5 V12 H0 Z M6.5,0 H10 V12 H6.5 Z" IsVisible="False" />
             </Panel>
           </Button>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" Margin="16,0,0,0" VerticalAlignment="Center">
-            <ToggleButton x:Name="WaitBox" Classes="flag" FontSize="12" VerticalAlignment="Center"
-                          Content="○ Esperar nota ser tocada em"
-                          ToolTip.Tip="pausa em cada nota até ela ser tocada na entrada escolhida" />
+          <StackPanel x:Name="WaitControls" Grid.Column="2" Orientation="Horizontal" Spacing="10" Margin="14,0,0,0"
+                      VerticalAlignment="Center" IsVisible="False">
+            <Panel VerticalAlignment="Center">
+              <ToggleButton x:Name="WaitButton" Classes="listen" IsEnabled="False" Focusable="False"
+                            ToolTip.Tip="tocar escutando: pausa em cada nota até ela ser tocada na entrada escolhida">
+                <Panel>
+                  <Path x:Name="WaitPlayIcon" Data="M0,0 L8,5 L0,10 Z" Margin="2,0,0,0" />
+                  <Path x:Name="WaitPauseIcon" Data="M0,0 H3 V10 H0 Z M5,0 H8 V10 H5 Z" IsVisible="False" />
+                </Panel>
+              </ToggleButton>
+              <Border Classes="notebadge">
+                <Path Data="M 0 8 A 2.2 1.6 0 1 0 4.4 8 A 2.2 1.6 0 1 0 0 8 Z M 3.6 8 V 0.5 H 4.4 V 8 Z M 4.4 0.5 C 5.5 1.5 7.5 2.5 6.5 5.5 C 6.6 3.8 5.6 3 4.4 2.6 Z" />
+              </Border>
+            </Panel>
             <ComboBox x:Name="WaitInputBox" Width="150" FontSize="12" VerticalAlignment="Center" />
           </StackPanel>
         </Grid>
@@ -275,7 +400,7 @@
       <DockPanel Grid.Column="2">
         <Button x:Name="PedalButton" DockPanel.Dock="Right" Classes="icon" VerticalAlignment="Center"
                 ToolTip.Tip="pedaleira">
-          <Path Data="M 7 1 H 17 A 2 2 0 0 1 19 3 V 21 A 2 2 0 0 1 17 23 H 7 A 2 2 0 0 1 5 21 V 3 A 2 2 0 0 1 7 1 Z M 12.6 3 A 0.6 0.6 0 1 1 11.4 3 A 0.6 0.6 0 1 1 12.6 3 M 10.6 6.6 A 1.8 1.8 0 1 1 7 6.6 A 1.8 1.8 0 1 1 10.6 6.6 M 8.8 6.6 L 7.9 7.5 M 17 6.6 A 1.8 1.8 0 1 1 13.4 6.6 A 1.8 1.8 0 1 1 17 6.6 M 15.2 6.6 L 14.3 7.5 M 5 10 H 19 M 5 11 H 4 V 13 H 5 M 19 11 H 20 V 13 H 19 M 8.3 11.2 L 7.6 11.8 L 8.3 12.4 M 16.3 11.2 L 15.6 11.8 L 16.3 12.4 M 8.5 14 H 15.5 A 1 1 0 0 1 16.5 15 V 20 A 1 1 0 0 1 15.5 21 H 8.5 A 1 1 0 0 1 7.5 20 V 15 A 1 1 0 0 1 8.5 14 Z" />
+          <Path Width="24" Height="24" Data="M 4.5 4.75 H 19.5 A 2.25 2.25 0 0 1 21.75 7 V 17 A 2.25 2.25 0 0 1 19.5 19.25 H 4.5 A 2.25 2.25 0 0 1 2.25 17 V 7 A 2.25 2.25 0 0 1 4.5 4.75 Z M 7.35 8.25 A 0.6 0.6 0 1 1 6.15 8.25 A 0.6 0.6 0 1 1 7.35 8.25 M 12.6 8.25 A 0.6 0.6 0 1 1 11.4 8.25 A 0.6 0.6 0 1 1 12.6 8.25 M 17.85 8.25 A 0.6 0.6 0 1 1 16.65 8.25 A 0.6 0.6 0 1 1 17.85 8.25 M 9.35 15 A 1.85 1.85 0 1 1 5.65 15 A 1.85 1.85 0 1 1 9.35 15 M 18.35 15 A 1.85 1.85 0 1 1 14.65 15 A 1.85 1.85 0 1 1 18.35 15" />
         </Button>
         <TextBlock x:Name="StatusText" Classes="faint" HorizontalAlignment="Right" VerticalAlignment="Center"
                    Margin="0,0,12,0" TextTrimming="CharacterEllipsis" />

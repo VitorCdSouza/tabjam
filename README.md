@@ -13,6 +13,7 @@ goes through SDL3, which talks to PipeWire natively. TabJam began as a web app
 ```sh
 dotnet run --project src/TabJam                 # reopens the song and track open at the last close
 dotnet run --project src/TabJam -- --play       # and starts playing once ready
+dotnet run --project src/TabJam -- --following  # opens in the "following" view
 dotnet run --project src/TabJam -- 16530 --play --snapshot /tmp/shot.png   # saves the window 3x, then closes
 dotnet run --project src/TabJam -- --selftest /tmp/tabjam-selftest
 dotnet run --project src/TabJam -- --listen "USB Composite" 10
@@ -55,6 +56,7 @@ src/TabJam/
 ├── Pedal/              Tank-G: frame codec, ALSA rawmidi port, client, simulator
 ├── Songsterr/          client with disk cache, JSON shapes, Score builder
 ├── MainWindow.axaml    prototype window
+├── Highway.cs          the "following" view: the track's notes coming down the strings
 └── PedalPanel.axaml    the pedal panel, on the right of the window
 tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
 ```
@@ -62,7 +64,10 @@ tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
 - The look follows fretdeck (`fretdeck/internal/ui/styles.go`): its palette on
   a terminal background, a monospace font, flat controls, tabs with a bar under
   them, brass section heads. The bottom bar is a player bar in Spotify's layout
-  (song, play/pause over the seek bar, pedal drawer). The palette and the
+  (song, play/pause over the seek bar, pedal drawer). The top bar, folded away
+  by the tab hanging from its line, has the view on the left ("normal" for the
+  tab, "following" for the notes coming down) and the search in the middle as
+  YouTube draws it: a pill whose list drops over the sheet. The palette and the
   Fluent overrides live in `App.axaml`; code reads a brush with `App.Brush`.
 - The window icon is `Assets/tabjam.png`, rendered from `Assets/tabjam.svg`:
   `magick -background none -density 384 tabjam.svg -resize 256x256 -depth 8 tabjam.png`.
@@ -99,7 +104,13 @@ tools/tank-g/           M-Vave Tank-G USB protocol notes and probe scripts
   in `~/.cache/tabjam/tone`. It acts on a new tone, on the flag going on and on
   a connection, never on the poll, so a footswitch move away from 9D holds
   until the next song. Off loads the preset that sounded before, when 9D is
-  still the one sounding. Drums and vocal tracks leave the pedal as it is. The
+  still the one sounding. Drums and vocal tracks leave the pedal as it is.
+  While on, the pedal's USB sound is metered (`Audio/LevelMeter.cs`,
+  `Pedal/Loudness.cs`): playing on the preset from before sets a reference
+  level, a song's 9D starts 6 dB under Claude's AMP Volume, and playing on 9D
+  moves that Volume (up 3 dB a step at most) until 9D plays within 1.5 dB of
+  the reference; the volume found is saved in 9D and remembered per song in
+  `tone-slot.json`. A Volume moved by hand stops it. The
   manual's list of the 9 preamp models is an image missing from its PDF, so
   Claude guesses the amp type. `TABJAM_CLAUDE` points at the CLI when it is
   not on the PATH or in `~/.local/bin`.
@@ -118,6 +129,20 @@ Working and verified on this machine:
   frame, see `AlphaTabAvalonia/ControlContainer.cs`), click on a beat to seek.
 - Listening on the pedalboard input: YIN tracker, played note against the
   notes of the beat under the cursor, octave tolerant.
+- "following" (`Highway.cs`), drawn over the sheet: one lane per string, low E
+  on the left (E A D G B e), in Rocksmith's string colors; the track's notes
+  come down in perspective with their fret on them, from alphaTab's tick cache
+  (repeats unrolled, times from its tempo per bar), and cross a line as they
+  sound. With listening on, a note heard within 200 ms of its gem (octave
+  tolerant, one note of a chord plays the chord) lights the lane and counts;
+  hits, misses and the streak show in its left corner. Points as Guitar Hero
+  counts them in the right corner: "perfeito" within 60 ms (100), "ótimo"
+  within 120 ms (70), "bom" up to 200 ms (40), times a multiplier that grows
+  by one every 10 in a row up to x4; each judgement (and "errou" on a miss)
+  shows right of the lanes. Play counts 5 s down on the lanes before the song
+  starts; a press during the count calls it off. The listening play (pause on
+  each note until it is played) is this view's only: "normal" has just play.
+  The view is kept with the session.
 
 - The pedal panel (a drawer over the right of the tab, opened by the pedal icon in the player bar): the sounding preset, bank 1–9
   and A–D to load one, the six blocks with on/off and knobs sent live, Save,

@@ -78,6 +78,22 @@ internal static class PedalSelfTest
         Check(System.Text.Json.JsonDocument.Parse(ToneAdvisor.Schema()).RootElement.GetProperty("required").GetArrayLength() == 7,
             "tone schema asks for the summary and six blocks");
 
+        // 9D's level: gaps between notes are left out, and the volume rises 3 dB a step at most.
+        var heard = new Loudness();
+        for (var i = 0; i < 60; i++) heard.Push(i % 2 == 0 ? 0.1 : 0.001);
+        Check(heard.Level is { } l20 && Math.Abs(l20 + 20) < 0.01, "level of 0.1 RMS playing with silent gaps is -20 dB");
+        heard.Clear();
+        for (var i = 0; i < 23; i++) heard.Push(0.1);
+        Check(heard.Level == null, "no level before 24 played blocks");
+        Check(Loudness.NextVolume(80, 6) == 40 && Loudness.NextVolume(40, -10) == 57 && Loudness.NextVolume(120, -6) == 127 &&
+              Loudness.NextVolume(2, 40) == 1, "volume steps: 6 dB loud halves it, a quiet one rises 3 dB, within 1–127");
+        var statePath = Path.Combine(Path.GetTempPath(), $"tabjam-tone-slot-{Environment.ProcessId}.json");
+        File.WriteAllText(statePath, """{"Auto":true,"Back":0}""");
+        Check(ToneSlotState.Load(statePath) is { Auto: true, Back: 0, Reference: null, Volumes: null }, "older tone-slot.json still loads");
+        new ToneSlotState(true, 0, -18.5, new() { ["1-x"] = 70 }).Save(statePath);
+        Check(ToneSlotState.Load(statePath) is { Reference: -18.5, Volumes: { } v } && v["1-x"] == 70, "reference and volumes saved");
+        File.Delete(statePath);
+
         SimulatorChecks().GetAwaiter().GetResult();
 
         Console.WriteLine(_failures == 0 ? "pedal selftest ok" : $"pedal selftest: {_failures} failures");

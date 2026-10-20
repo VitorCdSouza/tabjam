@@ -4,8 +4,9 @@ using AlphaTab.Model;
 
 namespace TabJam.Songsterr;
 
-// capo on guitar tracks makes tab numbers relative to it; transpose moves every note along its string.
-public sealed record BuildOptions(int Capo = 0, int Transpose = 0);
+// capo on guitar tracks makes tab numbers relative to it (null keeps the song's own, as songsterr shows it);
+// transpose moves every note along its string.
+public sealed record BuildOptions(int? Capo = null, int Transpose = 0);
 
 // builds an alphaTab Score from songsterr's per-track JSON; a port of the web version's lib/songsterr.ts.
 public static partial class ScoreBuilder
@@ -183,7 +184,7 @@ public static partial class ScoreBuilder
         else
         {
             staff.StringTuning.Tunings = part.Tuning?.ToList() ?? DefaultTuning(part.Strings);
-            staff.Capo = IsGuitar(part.Instrument) ? options.Capo : 0;
+            staff.Capo = IsGuitar(part.Instrument) ? options.Capo ?? (int)(part.Capo ?? 0) : 0;
             // both on; the view setting (StaveProfile) picks which ones are drawn.
             staff.ShowStandardNotation = true;
             staff.ShowTablature = true;

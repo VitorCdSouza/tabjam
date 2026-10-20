@@ -129,6 +129,16 @@
         <x:Double x:Key="SliderHorizontalThumbWidth">8</x:Double>
         <x:Double x:Key="SliderHorizontalThumbHeight">14</x:Double>
         <CornerRadius x:Key="SliderThumbCornerRadius">1</CornerRadius>
+
+        <!-- scroll bars as octo-hub draws them: a thin faint line that widens and lightens under the pointer,
+             brass while dragged, with no track and no arrows. -->
+        <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="{StaticResource FaintColor}" />
+        <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="{StaticResource SubtleColor}" />
+        <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="{StaticResource BrassColor}" />
+        <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+        <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent" />
+        <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent" />
+        <SolidColorBrush x:Key="ScrollBarTrackStrokePointerOver" Color="Transparent" />
     </Application.Resources>
 
     <Application.Styles>
@@ -234,6 +244,14 @@
             <Setter Property="BorderBrush" Value="{StaticResource Faint}" />
             <Setter Property="CornerRadius" Value="0" />
             <Setter Property="Foreground" Value="{StaticResource Subtle}" />
+        </Style>
+        <!-- the bar widens soon under the pointer and narrows soon after it leaves (Avalonia waits 2 s). -->
+        <Style Selector="ScrollBar">
+            <Setter Property="ShowDelay" Value="0:0:0.1" />
+            <Setter Property="HideDelay" Value="0:0:0.3" />
+        </Style>
+        <Style Selector="ScrollBar /template/ RepeatButton#PART_LineUpButton, ScrollBar /template/ RepeatButton#PART_LineDownButton">
+            <Setter Property="IsVisible" Value="False" />
         </Style>
     </Application.Styles>
 </Application>

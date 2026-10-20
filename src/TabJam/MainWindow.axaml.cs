@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Color = Avalonia.Media.Color;
 using TabJam.AlphaTabAvalonia;
 using TabJam.Audio;
@@ -68,12 +69,21 @@ public partial class MainWindow : Window
     // a note played a moment before the cursor gets to its beat still counts.
     private readonly List<(int Pick, int Midi, long At)> _strikes = [];
     private const int EarlyPickMs = 250;
+    private const int CountInSeconds = 5;
     // the last start that let a beat through; one start lets one beat through.
     private int _usedPick;
+
+    // TEMPORARY wait debug log.
+    private static readonly string WaitLog = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), ".local", "state", "tabjam", "wait-debug.log");
+    internal static void Trace(string what)
+    {
+        try { File.AppendAllText(WaitLog, $"{DateTime.Now:HH:mm:ss.fff} {what}\n"); } catch { }
+    }
 
     public MainWindow()
     {
         InitializeComponent();
+        SmoothScroll.Attach(this);
 
         _sheet = new AlphaTabView(CreateSettings()) { ChordHint = ChordHint };
         SheetHost.Content = _sheet;
@@ -81,16 +91,15 @@ public partial class MainWindow : Window
         var api = _sheet.Api;
         api.PlayerStateChanged.On(e =>
         {
-            PauseIcon.IsVisible = e.State == PlayerState.Playing;
+            FollowView.Playing = e.State == PlayerState.Playing;
+            // while the listening play is on, its own button shows the pause.
+            PauseIcon.IsVisible = e.State == PlayerState.Playing && WaitButton.IsChecked != true;
             PlayIcon.IsVisible = !PauseIcon.IsVisible;
-            // playing again, by a note or by the user, lets the waited beat through.
-            if (e.State != PlayerState.Playing || _waitingBeat == null) return;
-            _released = _waitingBeat;
-            _waitingBeat = null;
-            Status("");
+            Trace($"state {e.State} api {api.PlayerState} waiting {_waitingBeat?.Index}");
         });
         api.PlayerPositionChanged.On(e =>
         {
+            FollowView.SetPosition(e.CurrentTick, api.PlaybackSpeed);
             TimeNow.Text = Music.FormatTime(e.CurrentTime);
             TimeEnd.Text = Music.FormatTime(e.EndTime);
             // the bar follows the player except while the user holds it.
@@ -101,6 +110,9 @@ public partial class MainWindow : Window
             _movingSeekBar = false;
         });
         api.PlayedBeatChanged.On(OnBeat);
+        // the tick cache "following" reads its notes from is made with the song's MIDI. Not on MidiLoaded: alphaTab's
+        // worker synth overflows the stack replaying it to a new handler.
+        api.MidiLoad.On(_ => Dispatcher.UIThread.Post(LoadFollowing));
         api.Error.On(e => Dispatcher.UIThread.Post(() =>
         {
             ShowLoading(false);
@@ -114,12 +126,40 @@ public partial class MainWindow : Window
             ShowLoading(false);
         };
 
+        ClearSearch.Click += (_, _) =>
+        {
+            SearchBox.Text = "";
+            SearchBox.Focus();
+        };
         SearchBox.KeyDown += async (_, e) =>
         {
+            if (e.Key == Avalonia.Input.Key.Escape)
+            {
+                ShowDropdown(false);
+                return;
+            }
             if (e.Key != Avalonia.Input.Key.Enter) return;
             _typing.Stop();
+            ShowDropdown(true);
             await SearchAsync();
         };
+        SearchGo.Click += async (_, _) =>
+        {
+            _typing.Stop();
+            ShowDropdown(true);
+            await SearchAsync();
+        };
+        // the list drops while the box is in use: on focus, on a click in it, on typing.
+        SearchBox.GotFocus += (_, _) => ShowDropdown(true);
+        SearchBox.AddHandler(PointerPressedEvent, (_, _) => ShowDropdown(true), RoutingStrategies.Tunnel, true);
+        // a click anywhere but on the search folds the list away.
+        AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (!SearchDropdown.IsVisible || e.Source is not Avalonia.Visual v) return;
+            if (SearchDropdown.IsVisualAncestorOf(v) || SearchPill.IsVisualAncestorOf(v) || DifficultyBox.IsVisualAncestorOf(v)) return;
+            ShowDropdown(false);
+        }, RoutingStrategies.Tunnel, true);
+        ContentArea.SizeChanged += (_, _) => PlaceDropdown();
         _typing.Tick += async (_, _) =>
         {
             _typing.Stop();
@@ -129,6 +169,7 @@ public partial class MainWindow : Window
         SearchBox.TextChanged += (_, _) =>
         {
             _typing.Stop();
+            if (SearchBox.IsFocused) ShowDropdown(true);
             if ((SearchBox.Text ?? "").Trim().Length >= 2) _typing.Start();
             if (!string.IsNullOrWhiteSpace(SearchBox.Text) || _showingHistory) return;
             _searchCancel?.Cancel();
@@ -145,7 +186,9 @@ public partial class MainWindow : Window
             await SearchAsync();
         };
         ShowHistory();
-        SearchHandle.Click += (_, _) => SetSearch(!SearchDrawer.IsVisible);
+        TopHandle.Click += (_, _) => SetTop(!TopBar.IsVisible);
+        NormalMode.Click += (_, _) => SetMode(false);
+        FollowMode.Click += (_, _) => SetMode(true);
         InfoHandle.Click += (_, _) =>
         {
             InfoDrawer.IsVisible = !InfoDrawer.IsVisible;
@@ -156,11 +199,16 @@ public partial class MainWindow : Window
         {
             if (!_pickingTrack) ShowSelectedTrack();
             MuteForWait();
-            // the open song and track are saved as they change, so a crash keeps them as well as a close.
-            if (_songId is { } song && TrackBox.SelectedIndex >= 0) new Session(song, TrackBox.SelectedIndex).Save();
+            LoadFollowing();
+            SaveSession();
             Pedal().SetSong(ToneRequest());
         };
-        PlayButton.Click += (_, _) => api.PlayPause();
+        // the plain play leaves the listening play, which pauses.
+        PlayButton.Click += (_, _) =>
+        {
+            if (WaitButton.IsChecked == true) WaitButton.IsChecked = false;
+            else PlayPause();
+        };
         SeekBar.AddHandler(PointerPressedEvent, (_, _) => _seeking = true, RoutingStrategies.Tunnel, true);
         SeekBar.AddHandler(PointerReleasedEvent, (_, _) => _seeking = false, RoutingStrategies.Tunnel, true);
         SeekBar.ValueChanged += (_, e) =>
@@ -169,7 +217,7 @@ public partial class MainWindow : Window
             _released = null;
             api.TimePosition = e.NewValue;
         };
-        WaitBox.IsCheckedChanged += (_, _) => ToggleWait();
+        WaitButton.IsCheckedChanged += (_, _) => ToggleWait();
 
         ChannelBox.ItemsSource = new[] { "Mistura L+R", "Esquerdo", "Direito" };
         ChannelBox.SelectedIndex = 0;
@@ -190,10 +238,12 @@ public partial class MainWindow : Window
             switch (e.Key)
             {
                 case Avalonia.Input.Key.Space:
-                    api.PlayPause();
+                    if (_waitingBeat != null) Release();
+                    else PlayPause();
                     break;
                 case Avalonia.Input.Key.Oem2 or Avalonia.Input.Key.Divide:
-                    SetSearch(true);
+                    SetTop(true);
+                    SearchBox.Focus();
                     break;
                 case Avalonia.Input.Key.P:
                     ShowPedal(!PedalDrawer.IsVisible);
@@ -217,10 +267,12 @@ public partial class MainWindow : Window
         var id = args.Select(SongsterrClient.ParseSongId).FirstOrDefault(i => i != null);
         // anything else is a search, so `TabJam metallica` opens with the results.
         var text = string.Join(" ", args.Where(a => !a.StartsWith("--")));
-        // nothing asked for: reopen the song and track open when TabJam last closed.
-        var last = id == null && text.Length == 0 ? Session.Load() : null;
-        // decided before the first frame, so a song about to open never flashes the empty sheet or the search.
-        if (last != null) SetSearch(false);
+        // nothing asked for: reopen the song and track open when TabJam last closed; the view is the last one
+        // either way, or "following" with `--following`.
+        var saved = Session.Load();
+        var last = id == null && text.Length == 0 ? saved : null;
+        SetMode(saved?.Following == true || args.Contains("--following"));
+        // decided before the first frame, so a song about to open never flashes the empty sheet.
         if (id != null || last != null) ShowLoading(true);
 
         Opened += async (_, _) =>
@@ -228,7 +280,7 @@ public partial class MainWindow : Window
             if (snapshot != null) Snapshot(snapshot);
             // `--pedal` opens the pedal drawer at startup.
             if (args.Contains("--pedal")) ShowPedal(true);
-            if (id == null) SearchBox.Focus();
+            if (id == null && last == null) SearchBox.Focus();
             if (id != null) await OpenAsync(id.Value);
             else if (last != null) await OpenAsync(last.SongId, track: last.Track);
             else
@@ -239,14 +291,14 @@ public partial class MainWindow : Window
                 return;
             }
             if (!args.Contains("--play") || _score == null) return;
-            if (api.IsReadyForPlayback) api.Play();
+            if (api.IsReadyForPlayback) Play();
             else
             {
                 Action? once = null;
                 once = () =>
                 {
                     api.PlayerReady.Off(once!);
-                    api.Play();
+                    Play();
                 };
                 api.PlayerReady.On(once);
             }
@@ -319,12 +371,74 @@ public partial class MainWindow : Window
         StatusText.Foreground = error ? Rust : Faint;
     }
 
-    private void SetSearch(bool open)
+    // the bar on top folds away to the line, with the tab hanging from it to bring it back.
+    private void SetTop(bool open)
     {
-        SearchDrawer.IsVisible = open;
-        // the arrow points where the next click moves the drawer.
-        SearchArrow.Data = Avalonia.Media.Geometry.Parse(open ? "M 4 0 L 0 4 L 4 8" : "M 0 0 L 4 4 L 0 8");
-        if (open) SearchBox.Focus();
+        TopBar.IsVisible = open;
+        // the arrow points where the next click moves the bar.
+        TopArrow.Data = Avalonia.Media.Geometry.Parse(open ? "M 0 4 L 4 0 L 8 4" : "M 0 0 L 4 4 L 8 0");
+        if (!open) ShowDropdown(false);
+    }
+
+    private void ShowDropdown(bool show)
+    {
+        if (show && !TopBar.IsVisible) return;
+        SearchDropdown.IsVisible = show;
+        if (show) PlaceDropdown();
+    }
+
+    // under the pill, as wide as it.
+    private void PlaceDropdown()
+    {
+        if (!SearchDropdown.IsVisible || Avalonia.VisualExtensions.TranslatePoint(SearchPill, default, ContentArea) is not { } at) return;
+        SearchDropdown.Margin = new Avalonia.Thickness(at.X, 6, 0, 0);
+        SearchDropdown.Width = SearchPill.Bounds.Width;
+    }
+
+    // a picked song closes the list and leaves the box, so the keys go back to the player.
+    private void LeaveSearch()
+    {
+        ShowDropdown(false);
+        Focus();
+    }
+
+    // "normal" shows the tab, "following" the notes coming down the strings.
+    private void SetMode(bool following)
+    {
+        NormalMode.IsChecked = !following;
+        FollowMode.IsChecked = following;
+        if (FollowView.IsVisible == following) return;
+        FollowView.IsVisible = following;
+        FollowView.CancelCountIn();
+        // listening while playing belongs to "following"; going back to the tab turns it off.
+        WaitControls.IsVisible = following;
+        if (!following) WaitButton.IsChecked = false;
+        SaveSession();
+    }
+
+    // the open song, track and view are saved as they change, so a crash keeps them as well as a close.
+    private void SaveSession()
+    {
+        if (_songId is not { } song || TrackBox.SelectedIndex < 0) return;
+        new Session(song, TrackBox.SelectedIndex, FollowView.IsVisible).Save();
+        // only once the song's tracks are listed; while it loads the box still holds the previous song's.
+        if (_song?.Meta.SongId == song && !_pickingTrack) SongTracks.Remember(song, TrackBox.SelectedIndex);
+    }
+
+    // the selected track's notes for "following", once the player has the song's MIDI.
+    private void LoadFollowing()
+    {
+        var api = _sheet.Api;
+        var index = TrackBox.SelectedIndex;
+        if (_score == null || _song == null || index < 0 || index >= _score.Tracks.Count || api.TickCache == null ||
+            api.Score != _score)
+        {
+            FollowView.Load(null, null, _score == null ? "▸ abra uma música para seguir a faixa" : "carregando…");
+            return;
+        }
+        var drums = _song.Parts[index].InstrumentId == ScoreBuilder.DrumsInstrumentId;
+        FollowView.Load(api.TickCache, _score.Tracks[index], drums ? "a bateria não tem cordas para seguir" : null);
+        FollowView.SetPosition(api.TickPosition, api.PlaybackSpeed);
     }
 
     // runs on Enter and when typing pauses; the same text twice in a row is not asked again.
@@ -339,7 +453,7 @@ public partial class MainWindow : Window
         {
             if (SongsterrClient.ParseSongId(q) is { } linked)
             {
-                SetSearch(false);
+                LeaveSearch();
                 await OpenAsync(linked);
             }
             else ShowSearchStatus("não achei o id da música (-s<número>) nesse link", error: true);
@@ -466,7 +580,7 @@ public partial class MainWindow : Window
         // picking a song closes the search, so the sheet it opens is in full view.
         button.Click += async (_, _) =>
         {
-            SetSearch(false);
+            LeaveSearch();
             await OpenAsync(r.SongId, r, track);
         };
         return button;
@@ -550,7 +664,7 @@ public partial class MainWindow : Window
     }
 
     // `from` is the search row the song was picked from, whose instruments the history keeps; `track` is the one
-    // to show instead of songsterr's most popular.
+    // to show instead of the one last picked for this song, or songsterr's most popular when none was.
     private async Task OpenAsync(int id, SearchSong? from = null, int? track = null)
     {
         var version = ++_loadVersion;
@@ -563,6 +677,7 @@ public partial class MainWindow : Window
             var song = await Task.Run(() => _songsterr.LoadAsync(id));
             if (version != _loadVersion) return;
             _sheet.Api.Stop();
+            FollowView.CancelCountIn();
             var score = ScoreBuilder.Build(song, _sheet.Api.Settings);
             _song = song;
             _score = score;
@@ -575,6 +690,7 @@ public partial class MainWindow : Window
             // the track is picked without the selection rendering it, so the song renders once.
             _pickingTrack = true;
             TrackBox.ItemsSource = score.Tracks.Select(t => t.Name).ToList();
+            track ??= SongTracks.For(id);
             TrackBox.SelectedIndex = track is { } t && t >= 0 && t < score.Tracks.Count
                 ? t
                 : Math.Clamp(song.Meta.PopularTrack, 0, score.Tracks.Count - 1);
@@ -589,7 +705,7 @@ public partial class MainWindow : Window
             _mutedForWait = null;
             MuteForWait();
 
-            PlayButton.IsEnabled = SeekBar.IsEnabled = true;
+            PlayButton.IsEnabled = WaitButton.IsEnabled = SeekBar.IsEnabled = true;
             EmptyText.IsVisible = false;
             Status("");
         }
@@ -629,16 +745,19 @@ public partial class MainWindow : Window
 
         if (beat != _released) _released = null;
         var api = _sheet.Api;
-        if (WaitBox.IsChecked != true || _expected.Length == 0 || _waitingBeat != null || beat == _released ||
+        Trace($"beat bar {beat.Voice.Bar.Index} #{beat.Index} start {beat.PlaybackStart} expected [{ExpectedText.Text}] wait {WaitButton.IsChecked} waiting {_waitingBeat?.Index} released {_released?.Index} state {api.PlayerState} tick {api.TickPosition}");
+        if (WaitButton.IsChecked != true || _expected.Length == 0 || _waitingBeat != null || beat == _released ||
             api.PlayerState != PlayerState.Playing) return;
         var now = System.Environment.TickCount64;
         if (_strikes.FindLast(s => s.Pick > _usedPick && now - s.At <= EarlyPickMs && Hits(s.Midi)) is { Pick: > 0 } early)
         {
             _usedPick = early.Pick;
             _released = beat;
+            Trace($"  -> early pick {early.Pick}");
             return;
         }
         _waitingBeat = beat;
+        Trace("  -> pause and wait");
         api.Pause();
         // the cursor reaches the beat with its note already started; going back to the beat's start in this pass
         // of the song lets the note sound once it is played.
@@ -649,22 +768,50 @@ public partial class MainWindow : Window
         Status("esperando " + ExpectedText.Text);
     }
 
-    // turning the wait on or off pauses the song; on, it listens to the chosen input and every played beat with
-    // notes waits for one of them to be heard before it goes on.
+    // the plain play and the space bar; a press while "following" counts in calls the count off.
+    private void PlayPause()
+    {
+        if (FollowView.CountingIn) FollowView.CancelCountIn();
+        else if (_sheet.Api.PlayerState == PlayerState.Playing) _sheet.Api.Pause();
+        else Play();
+    }
+
+    // "following" counts 5 s down on the lanes before the song starts, time to get the hands on the strings.
+    private void Play()
+    {
+        if (FollowView.IsVisible) FollowView.CountIn(CountInSeconds, () => _sheet.Api.Play());
+        else _sheet.Api.Play();
+    }
+
+    // the listening play: on, it listens to the chosen input and plays, and every played beat with notes waits
+    // for one of them to be heard before it goes on; off, it pauses.
     private void ToggleWait()
     {
-        WaitBox.Content = (WaitBox.IsChecked == true ? "● " : "○ ") + "Esperar nota ser tocada em";
+        var on = WaitButton.IsChecked == true;
+        Trace($"wait {on} input {_input != null}");
+        WaitPauseIcon.IsVisible = on;
+        WaitPlayIcon.IsVisible = !on;
+        PauseIcon.IsVisible = false;
+        PlayIcon.IsVisible = true;
         _sheet.Api.Pause();
+        FollowView.CancelCountIn();
         _waitingBeat = _released = null;
         Status("");
         MuteForWait();
-        if (WaitBox.IsChecked == true)
+        if (on)
         {
-            if (ListenButton.IsChecked == true) return;
-            _waitListens = true;
-            ListenButton.IsChecked = true;
+            if (ListenButton.IsChecked != true)
+            {
+                _waitListens = true;
+                ListenButton.IsChecked = true;
+            }
             // the input did not open: the wait has nothing to listen to.
-            if (_input == null) WaitBox.IsChecked = false;
+            if (_input == null)
+            {
+                WaitButton.IsChecked = false;
+                return;
+            }
+            Play();
         }
         else if (_waitListens)
         {
@@ -680,7 +827,7 @@ public partial class MainWindow : Window
         var api = _sheet.Api;
         if (_mutedForWait != null && !IsVocal(_mutedForWait)) api.ChangeTrackMute([_mutedForWait], false);
         _mutedForWait = null;
-        if (WaitBox.IsChecked != true || _score == null || TrackBox.SelectedIndex < 0) return;
+        if (WaitButton.IsChecked != true || _score == null || TrackBox.SelectedIndex < 0) return;
         _mutedForWait = _score.Tracks[TrackBox.SelectedIndex];
         api.ChangeTrackMute([_mutedForWait], true);
     }
@@ -775,6 +922,7 @@ public partial class MainWindow : Window
             _level = (float)f.Rms;
             _lastFrame = f;
         };
+        FollowView.Listening = true;
         _input.Note += n => Dispatcher.UIThread.Post(() => OnNote(n));
         _input.Struck += (pick, midi) => Dispatcher.UIThread.Post(() => OnStruck(pick, midi));
         // a new input counts its starts from zero.
@@ -787,6 +935,7 @@ public partial class MainWindow : Window
         _input?.Dispose();
         _input = null;
         _level = 0;
+        FollowView.Listening = false;
     }
 
     private void DrawLevel()
@@ -821,10 +970,25 @@ public partial class MainWindow : Window
     private void OnStruck(int pick, int midi)
     {
         var now = System.Environment.TickCount64;
+        Trace($"struck pick {pick} {Music.NoteName(midi)} waiting {_waitingBeat?.Index} used {_usedPick} hits {Hits(midi)} expected [{ExpectedText.Text}]");
         _strikes.Add((pick, midi, now));
+        FollowView.Heard(midi);
         _strikes.RemoveAll(s => now - s.At > EarlyPickMs);
         if (_waitingBeat == null || pick <= _usedPick || !Hits(midi)) return;
         _usedPick = pick;
+        Release();
+    }
+
+    // lets the waited beat through and plays on, for a note heard or for the space bar. Not done on the player's
+    // "playing" event: the listening play starts the song and the first beat can pause it before that event comes,
+    // which would then let a beat through that nothing was played for, and leave the song paused.
+    private void Release()
+    {
+        Trace($"release waiting {_waitingBeat?.Index}");
+        if (_waitingBeat == null) return;
+        _released = _waitingBeat;
+        _waitingBeat = null;
+        Status("");
         _sheet.Api.Play();
     }
 }

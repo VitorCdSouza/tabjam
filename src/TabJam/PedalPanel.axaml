@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="TabJam.PedalPanel"
-             Width="340">
+             Width="352">
   <UserControl.Styles>
     <!-- banks and letters are tabs: picked has the thin bar, the sounding one the thick brass bar. -->
     <Style Selector="Button.slot">
@@ -43,6 +43,11 @@
     </Style>
     <Style Selector="Rectangle.rule">
       <Setter Property="Fill" Value="{StaticResource Faint}" />
+      <Setter Property="Height" Value="1" />
+    </Style>
+    <!-- the knobs of a block that is off stay at hand, dimmed. -->
+    <Style Selector="StackPanel.knobs.off">
+      <Setter Property="Opacity" Value="0.45" />
     </Style>
   </UserControl.Styles>
 
@@ -61,7 +66,10 @@
       <ToggleButton x:Name="ToneSlotButton" DockPanel.Dock="Top" Classes="flag" Content="○ tuning automático"
                     Margin="-4,10,0,0" />
 
-      <StackPanel x:Name="PresetArea" DockPanel.Dock="Top" Margin="0,14,0,0" Spacing="8">
+      <!-- rules split the panel into the pedal, the preset and its blocks. -->
+      <Rectangle DockPanel.Dock="Top" Classes="rule" Margin="0,12,0,0" />
+
+      <StackPanel x:Name="PresetArea" DockPanel.Dock="Top" Margin="0,12,0,0" Spacing="8">
         <Grid ColumnDefinitions="Auto,*,Auto">
           <TextBlock x:Name="SoundingText" Text="—" FontSize="28" FontWeight="Bold" Foreground="{StaticResource Brass}"
                      VerticalAlignment="Center" />
@@ -99,8 +107,10 @@
         </Border>
       </StackPanel>
 
+      <Rectangle DockPanel.Dock="Top" Classes="rule" Margin="0,12,0,0" />
+
       <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,6,0,8">
-        <Rectangle Classes="rule" Height="1" Margin="0,0,0,4" />
+        <Rectangle Classes="rule" Margin="0,0,0,4" />
         <StackPanel Orientation="Horizontal" Spacing="2" Margin="-6,0,0,0">
           <Button x:Name="BackupButton" Content="backup…"
                   ToolTip.Tip="grava os 36 presets num arquivo .bin (758 bytes)" />
@@ -110,8 +120,9 @@
         <TextBlock x:Name="PedalStatus" Classes="faint" TextWrapping="Wrap" />
       </StackPanel>
 
-      <ScrollViewer Margin="0,16,0,0" Padding="0,0,6,8">
-        <StackPanel x:Name="BlocksPanel" Spacing="14" />
+      <!-- the right padding keeps the scroll bar, wide under the pointer, off the values. -->
+      <ScrollViewer Margin="0,12,0,0" Padding="0,0,18,8">
+        <StackPanel x:Name="BlocksPanel" Spacing="10" />
       </ScrollViewer>
     </DockPanel>
   </DockPanel>

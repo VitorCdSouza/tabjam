@@ -194,7 +194,22 @@ public sealed class AlphaTabView : UserControl
     {
         _score = score;
         _trackIndexes = trackIndexes;
+        DropSelection();
         if (_rendererReady) RenderTracks();
+    }
+
+    // alphaTab keeps the beats of a dragged selection across renders and highlights them again after each one; a
+    // beat of another score or track has no bounds there and the highlight throws, taking the app down. the range
+    // played goes with it, its ticks meant nothing in the new sheet.
+    private static readonly System.Reflection.FieldInfo?[] SelectionFields =
+        new[] { "_selectionStart", "_selectionEnd" }.Select(n => typeof(AlphaTabApiBase<AlphaTabView>).GetField(n,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)).ToArray();
+
+    private void DropSelection()
+    {
+        foreach (var f in SelectionFields) f?.SetValue(Api, null);
+        Api.PlaybackRange = null;
+        Api.ClearPlaybackRangeHighlight();
     }
 
     // alphaTab asks for its first render once its renderer is up; a score shown before that waits for it

@@ -54,7 +54,20 @@ public partial class PedalPanel : UserControl, IDisposable
     private ToneSlotState _toneSlot;
     private bool _toneSlotPending;
 
-    private readonly List<(TankGBlock Block, TextBlock Name, ToggleButton Switch)> _blocks = [];
+    // 9D's level: while the flag is on, the pedal's USB sound is metered; playing on `Back` measures the reference,
+    // and playing on 9D moves 9D's AMP Volume until it plays as loud.
+    private static readonly TankGControl Volume =
+        TankGBlock.All.Single(b => b.Name == "AMP").Controls.Single(c => c.Label == "Volume");
+    private Audio.LevelMeter? _meter;
+    private readonly Loudness _heard = new();
+    private int? _heardSlot;
+    private DateTime _settle;
+    private bool _matching;
+    private bool _askedReference;
+    private DateTime _referenceSaved;
+    private bool _active;
+
+    private readonly List<(TankGBlock Block, TextBlock Name, ToggleButton Switch, StackPanel Knobs)> _blocks = [];
     private readonly List<(TankGControl Control, Control Input, TextBlock? Value)> _controls = [];
     private readonly Button[] _bankButtons = new Button[9];
     private readonly Button[] _letterButtons = new Button[4];
@@ -108,9 +121,11 @@ public partial class PedalPanel : UserControl, IDisposable
     // the panel polls only while it is on screen.
     public void SetActive(bool active)
     {
+        _active = active;
         if (!active)
         {
-            _poll.Stop();
+            // the level matching keeps polling, to know which preset plays.
+            if (_meter == null) _poll.Stop();
             return;
         }
         _poll.Start();
@@ -177,11 +192,16 @@ public partial class PedalPanel : UserControl, IDisposable
             Grid.SetColumn(toggle, 1);
             header.Children.Add(toggle);
 
+            var knobs = new StackPanel { Classes = { "knobs" } };
+            foreach (var control in block.Controls) knobs.Children.Add(BuildControl(control));
             var body = new StackPanel();
             body.Children.Add(header);
-            foreach (var control in block.Controls) body.Children.Add(BuildControl(control));
+            body.Children.Add(knobs);
 
-            _blocks.Add((block, name, toggle));
+            // a faint rule between one block and the next.
+            if (BlocksPanel.Children.Count > 0)
+                BlocksPanel.Children.Add(new Avalonia.Controls.Shapes.Rectangle { Classes = { "rule" }, Opacity = 0.5 });
+            _blocks.Add((block, name, toggle, knobs));
             BlocksPanel.Children.Add(body);
         }
     }
@@ -271,10 +291,11 @@ public partial class PedalPanel : UserControl, IDisposable
             ToneSlotButton.IsChecked = _toneSlot.Auto;
             ToneSlotButton.Content = _toneSlot.Auto ? "● tuning automático" : "○ tuning automático";
 
-            foreach (var (block, name, toggle) in _blocks)
+            foreach (var (block, name, toggle, knobs) in _blocks)
             {
                 var on = _live != null && IsOn(block, _live);
                 name.Classes.Set("on", on);
+                knobs.Classes.Set("off", _live != null && !on);
                 toggle.IsChecked = on;
                 toggle.Content = on ? "● on" : "○ off";
                 toggle.IsEnabled = editable;
@@ -355,6 +376,7 @@ public partial class PedalPanel : UserControl, IDisposable
             _connecting = false;
             Render();
         }
+        StartMeter();
         await SyncToneSlotAsync();
     }
 
@@ -584,6 +606,8 @@ public partial class PedalPanel : UserControl, IDisposable
         if (_live[control.Offset] == stored) return;
         _live[control.Offset] = stored;
         if (OnDefaults.ContainsKey(control.Offset)) _remembered[control.Offset] = stored;
+        // a volume set by hand is not undone by the level matching.
+        if (control == Volume) _matching = false;
         QueueKnobs();
     }
 
@@ -680,12 +704,14 @@ public partial class PedalPanel : UserControl, IDisposable
         Render();
         if (on)
         {
+            StartMeter();
             if (_tone != null) QueueToneSlot();
             else FetchTone();
             if (_pedal == null) await ConnectAsync(quiet: false);
             return;
         }
         _toneSlotPending = false;
+        StopMeter();
         // off: back to the preset that sounded before 9D took over, if 9D is still the one sounding.
         if (_toneSlot.Back is { } back && Sounding == ToneSlot) await RunAsync(() => LoadAsync(back));
     }
@@ -716,11 +742,18 @@ public partial class PedalPanel : UserControl, IDisposable
         var song = _toneRequest?.Title ?? "";
         if (Sounding is { } sounding && sounding != ToneSlot && _toneSlot.Back != sounding)
         {
-            _toneSlot = _toneSlot with { Back = sounding };
+            _toneSlot = _toneSlot with { Back = sounding, Reference = null };
             _toneSlot.Save(ToneSlotPath);
         }
         var stored = TankG.FromTable(_table!, ToneSlot);
         var target = tone.ApplyTo(stored);
+        // the volume the song matched at before, else 6 dB under Claude's: the matching raises it as the player
+        // plays, rather than 9D starting loud.
+        if (_toneRequest is { } request && _toneSlot.Volumes?.GetValueOrDefault(request.Key) is > 0 and var volume)
+            target[Volume.Offset] = Volume.Stored(volume);
+        else if (_meter != null)
+            target[Volume.Offset] = Volume.Stored(Loudness.NextVolume(Volume.Shown(target), 6));
+        _matching = true;
         if (!stored.SameAs(target))
         {
             await BackupOnceAsync();
@@ -730,6 +763,113 @@ public partial class PedalPanel : UserControl, IDisposable
         else return;
         await AfterStoreAsync();
         Status($"{TankGPreset.Name(ToneSlot)}: tom de {song}");
+    }
+
+    // ------------------------------------------------------------------ 9D's level
+
+    private string BackName => _toneSlot.Back is { } back ? TankGPreset.Name(back) : "preset de antes";
+
+    private void StartMeter()
+    {
+        if (_meter != null || !_toneSlot.Auto) return;
+        try
+        {
+            _meter = Audio.LevelMeter.OpenPedal();
+        }
+        catch (Exception ex)
+        {
+            Status("sem medir o volume: " + ex.Message, error: true);
+        }
+        if (_meter == null) return;
+        _meter.Block += rms => Dispatcher.UIThread.Post(() => OnLevel(rms));
+        _poll.Start();
+    }
+
+    private void StopMeter()
+    {
+        _meter?.Dispose();
+        _meter = null;
+        _heard.Clear();
+        _heardSlot = null;
+        _matching = false;
+        if (!_active) _poll.Stop();
+    }
+
+    // one block of what the pedal plays, counted for the preset sounding; a change of preset or volume starts over.
+    private void OnLevel(double rms)
+    {
+        if (_meter == null || _pedal == null || _busy || _sending || _bypassed || Sounding is not { } slot)
+        {
+            _heardSlot = null;
+            return;
+        }
+        if (slot != _heardSlot)
+        {
+            _heardSlot = slot;
+            _heard.Clear();
+            _settle = DateTime.UtcNow.AddSeconds(0.5);
+        }
+        if (DateTime.UtcNow < _settle) return;
+        _heard.Push(rms);
+        if (_heard.Level is not { } level) return;
+
+        if (slot == _toneSlot.Back)
+        {
+            // the player's own preset, the level 9D should match; saved now and then, not on every block.
+            if (_toneSlot.Reference is { } known &&
+                (Math.Abs(known - level) < 0.5 || DateTime.UtcNow - _referenceSaved < TimeSpan.FromSeconds(10))) return;
+            _toneSlot = _toneSlot with { Reference = level };
+            _toneSlot.Save(ToneSlotPath);
+            _referenceSaved = DateTime.UtcNow;
+        }
+        else if (slot == ToneSlot && _matching && _live != null)
+        {
+            if (_toneSlot.Reference is not { } reference)
+            {
+                if (!_askedReference) Status($"toque um pouco no {BackName} para o {TankGPreset.Name(ToneSlot)} aprender o volume");
+                _askedReference = true;
+                return;
+            }
+            var volume = Volume.Shown(_live);
+            var off = level - reference;
+            var next = Math.Abs(off) <= Loudness.Tolerance ? volume : Loudness.NextVolume(volume, off);
+            _ = RunAsync(() => next == volume ? KeepToneVolumeAsync() : SetToneVolumeAsync(next, off));
+        }
+    }
+
+    // one step of the matching, on the live block, and only while 9D still sounds.
+    private async Task SetToneVolumeAsync(int volume, double off)
+    {
+        var pedal = _pedal!;
+        if (TankG.DecodeRegister(await pedal.ReadRegisterAsync())?.Slot != ToneSlot || _live == null) return;
+        _live[Volume.Offset] = Volume.Stored(volume);
+        await pedal.WriteKnobsAsync(_live.Clone());
+        Status($"{TankGPreset.Name(ToneSlot)} {off:+0.0;-0.0} dB do {BackName}: volume {volume}");
+    }
+
+    // matched (or the knob is at its end): 9D keeps the volume, stored in 9D and remembered for the song.
+    private async Task KeepToneVolumeAsync()
+    {
+        _matching = false;
+        var pedal = _pedal!;
+        var volume = Volume.Shown(_live!);
+        if (_toneRequest is { } request)
+        {
+            var volumes = new Dictionary<string, int>(_toneSlot.Volumes ?? []) { [request.Key] = volume };
+            _toneSlot = _toneSlot with { Volumes = volumes };
+            _toneSlot.Save(ToneSlotPath);
+        }
+        var stored = TankG.FromTable(_table!, ToneSlot);
+        if (stored[Volume.Offset] != _live![Volume.Offset] &&
+            TankG.DecodeRegister(await pedal.ReadRegisterAsync())?.Slot == ToneSlot)
+        {
+            var target = stored.Clone();
+            target[Volume.Offset] = _live[Volume.Offset];
+            await BackupOnceAsync();
+            await pedal.SaveAsync(ToneSlot, target);
+            await AfterStoreAsync();
+        }
+        Status($"{TankGPreset.Name(ToneSlot)}: volume {volume}, no nível do {BackName}");
     }
 
     // ------------------------------------------------------------------ backup and restore
@@ -828,13 +968,15 @@ public partial class PedalPanel : UserControl, IDisposable
     public void Dispose()
     {
         _toneCancel?.Cancel();
+        StopMeter();
         _poll.Stop();
         Disconnect();
     }
 }
 
-// the "9D automático" flag and the preset to go back to; a missing or broken file means off.
-internal sealed record ToneSlotState(bool Auto, int? Back)
+// the "9D automático" flag and the preset to go back to, with the level measured on that preset (dB of the pedal's
+// USB sound) and the AMP Volume each song's tone matched it at; a missing or broken file means off.
+internal sealed record ToneSlotState(bool Auto, int? Back, double? Reference = null, Dictionary<string, int>? Volumes = null)
 {
     public static ToneSlotState Load(string path)
     {
