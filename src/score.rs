@@ -1,6 +1,6 @@
-//! The song as the app draws and plays it, built from songsterr's per-track JSON: a port of the .NET app's
-//! ScoreBuilder, itself a port of the web version's lib/songsterr.ts. Every number is read leniently: songsterr
-//! writes drum "strings" as halves (3.5) and some marks as their details instead of true.
+//! The song as the app draws and plays it, built from songsterr's per-track JSON: a port of the earlier .NET
+//! version's ScoreBuilder, itself a port of the web version's lib/songsterr.ts. Every number is read leniently:
+//! songsterr writes drum "strings" as halves (3.5) and some marks as their details instead of true.
 
 use serde_json::Value;
 

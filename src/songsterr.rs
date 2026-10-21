@@ -118,7 +118,7 @@ pub enum SearchDifficulty {
 impl SearchDifficulty {
     pub const ALL: [SearchDifficulty; 4] = [Self::Any, Self::Beginner, Self::Intermediate, Self::Advanced];
 
-    // the enum's name, as the .NET app hashed it into the cache key.
+    // the enum's name, as the earlier .NET version hashed it into the cache key, so its cache stays good.
     fn key(self) -> &'static str {
         match self {
             Self::Any => "Any",

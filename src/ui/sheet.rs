@@ -1,7 +1,7 @@
 //! The tab as a page, drawn by the app: bars laid out in systems across the width, the strings with the frets on
 //! them, the rhythm under the staff and the marks above it (sections, chords, tempo, endings, palm mute, bends,
 //! vibrato), a beat cursor that glides between beats while the song plays, and the current bar lit. It takes the
-//! place of alphaTab's tab renderer, without its TAB clef, as the .NET app had it. Drum tracks get a five-line
+//! place of alphaTab's tab renderer, without its TAB clef, as the earlier .NET version had it. Drum tracks get a five-line
 //! percussion staff instead, each drum on its line or space with its head, stems up and beams over the staff.
 
 use std::collections::BTreeMap;

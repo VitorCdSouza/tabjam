@@ -1,5 +1,5 @@
 //! What TabJam remembers between runs: the session, the recent songs and the track last picked per song, all in
-//! $XDG_STATE_HOME/tabjam, in the same files and shapes the .NET app wrote, so either one reads the other's.
+//! $XDG_STATE_HOME/tabjam, in the same files and shapes the earlier .NET version wrote, so its state carries over.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

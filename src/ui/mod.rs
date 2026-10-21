@@ -39,7 +39,7 @@ const FRAME: Duration = Duration::from_millis(16);
 const EARLY_PICK: Duration = Duration::from_millis(250);
 
 pub fn run(args: Vec<String>) -> i32 {
-    let icon = image::load_from_memory(include_bytes!("../../../src/TabJam/Assets/tabjam.png")).ok().map(|i| {
+    let icon = image::load_from_memory(include_bytes!("../../assets/tabjam.png")).ok().map(|i| {
         let i = i.to_rgba8();
         egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
     });

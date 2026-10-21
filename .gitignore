@@ -1,6 +1,3 @@
-bin/
-obj/
-*.user
 selftest-out/
 __pycache__/
 target/

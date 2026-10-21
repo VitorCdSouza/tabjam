@@ -12,7 +12,7 @@ use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use super::sdl::{RATE, Stream};
 use crate::timeline::{MidiEvent, MidiKind};
 
-static SOUNDFONT: &[u8] = include_bytes!("../../../src/TabJam/Assets/sonivox.sf2");
+static SOUNDFONT: &[u8] = include_bytes!("../../assets/sonivox.sf2");
 
 #[derive(Clone, Copy)]
 pub struct ChannelSetup {

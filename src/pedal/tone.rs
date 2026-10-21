@@ -244,7 +244,7 @@ fn find_claude() -> Result<PathBuf, String> {
 
 /// The "tuning automático" flag and the preset to go back to, with the level measured on that preset (dB of the
 /// pedal's USB sound) and the AMP Volume each song's tone matched it at; a missing or broken file means off. Written
-/// in the .NET app's shape, PascalCase.
+/// in the earlier .NET version's shape, PascalCase, so its file carries over.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct ToneSlotState {
