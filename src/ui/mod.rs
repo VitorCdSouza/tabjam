@@ -13,8 +13,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Key, Layout, Order, Rect, RichText, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, Key, Layout, Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, ViewportCommand, emath::TSTransform, pos2, vec2,
 };
 
 use crate::audio::input::{Heard, Input, InputChannel};
@@ -25,7 +25,7 @@ use crate::music::{format_time, note_name};
 use crate::pedal::tone::ToneRequest;
 use crate::score::{self, Score};
 use crate::songsterr::{self, Client, SearchDifficulty, SearchSong, SongMeta};
-use crate::state::{History, Session, SongTracks};
+use crate::state::{History, Session, SongTracks, Zoom};
 use crate::timeline::{self, Timeline};
 use highway::Highway;
 use pedal_panel::PedalPanel;
@@ -33,17 +33,22 @@ use sheet::{CursorMap, Layout as SheetLayout};
 use theme::{BG, BRASS, FAINT, INK, ROW, RUST, SAGE, SUBTLE, bold, mono};
 
 const COUNT_IN_SECONDS: u64 = 5;
+// the speeds the player bar offers, in percent of the written tempo.
+const SPEEDS: [u32; 9] = [25, 40, 50, 60, 70, 75, 80, 90, 100];
 // the pace of everything that moves: about 60 frames a second.
 const FRAME: Duration = Duration::from_millis(16);
 // a note played this long before its beat comes still lets the beat through.
 const EARLY_PICK: Duration = Duration::from_millis(250);
+// how far ctrl+scroll zooms the tab out and in, and how much a ctrl+plus or minus does.
+const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+const ZOOM_STEP: f32 = 1.1;
 
 pub fn run(args: Vec<String>) -> i32 {
     let icon = image::load_from_memory(include_bytes!("../../assets/tabjam.png")).ok().map(|i| {
         let i = i.to_rgba8();
         egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
     });
-    let mut viewport = egui::ViewportBuilder::default().with_title("TabJam").with_app_id("TabJam").with_inner_size([1400.0, 900.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("TabJam").with_app_id("tabjam").with_inner_size([1400.0, 900.0]);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(Arc::new(icon));
     }
@@ -56,6 +61,8 @@ pub fn run(args: Vec<String>) -> i32 {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            // ctrl+plus and minus zoom the tab, not the window.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             Ok(Box::new(App::new(cc.egui_ctx.clone(), args)))
         }),
     );
@@ -89,6 +96,8 @@ struct App {
     egui: egui::Context,
     client: Arc<Client>,
     player: Option<Player>,
+    // how fast the song plays, in percent of the written tempo.
+    speed: u32,
     song: Option<Song>,
     song_id: Option<i64>,
     track: usize,
@@ -138,6 +147,7 @@ struct App {
     song_tracks: SongTracks,
     snapshot: Option<(String, Instant, u32, u32)>,
     play_when_ready: bool,
+    zoom: f32,
     started: Instant,
     last_system: Option<usize>,
     scroll_to: Option<f32>,
@@ -199,6 +209,7 @@ impl App {
             device: 0,
             input_channel: InputChannel::Mix,
             input: None,
+            speed: 100,
             wait_on: false,
             wait_listens: false,
             strikes: vec![],
@@ -214,6 +225,7 @@ impl App {
             scroll_to: None,
             scroll_anim: None,
             scroll_now: 0.0,
+            zoom: Zoom::load().unwrap_or(1.0).clamp(*ZOOM.start(), *ZOOM.end()),
         };
         if let Some(e) = player_error {
             app.set_status(format!("sem som: {e}"), true);
@@ -474,6 +486,13 @@ impl App {
         }
         self.last_system = None;
         self.save_session();
+    }
+
+    fn set_speed(&mut self, percent: u32) {
+        self.speed = percent;
+        if let Some(p) = &self.player {
+            p.set_speed(percent as f64 / 100.0);
+        }
     }
 
     fn seek(&mut self, ms: f64) {
@@ -964,6 +983,14 @@ impl App {
                 self.play_pause();
             }
         }
+        // the speed sits left of the play: slower to learn a part, at the same pitch.
+        let speed_rect = Rect::from_min_size(pos2(play.left() - 16.0 - 86.0, play.center().y - 12.0), vec2(86.0, 24.0));
+        let options: Vec<(u32, String)> = SPEEDS.iter().map(|s| (*s, format!("{s}%"))).collect();
+        let mut speed = self.speed;
+        let changed = ui.scope_builder(UiBuilder::new().max_rect(speed_rect), |ui| theme::combo(ui, "speed", 66.0, &mut speed, &options)).inner;
+        if changed {
+            self.set_speed(speed);
+        }
         if self.following {
             let wait = Rect::from_center_size(pos2(play.right() + 14.0 + 13.0, play.center().y), vec2(26.0, 26.0));
             let r = ui
@@ -1083,15 +1110,51 @@ impl App {
         }
     }
 
+    // ctrl+scroll over the tab zooms it, keeping the line under the pointer in place; ctrl+plus, minus and 0 do too.
+    // The rest of the window keeps its size.
+    fn zoom_sheet(&mut self, ui: &Ui) {
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        let area = ui.max_rect();
+        let (delta, pointer) = ui.input_mut(|i| {
+            let mut delta = if i.pointer.hover_pos().is_some_and(|p| area.contains(p)) { i.zoom_delta() } else { 1.0 };
+            if !typing {
+                if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
+                    delta = ZOOM_STEP;
+                } else if i.consume_key(Modifiers::COMMAND, Key::Minus) {
+                    delta = 1.0 / ZOOM_STEP;
+                } else if i.consume_key(Modifiers::COMMAND, Key::Num0) {
+                    delta = 1.0 / self.zoom;
+                }
+            }
+            (delta, i.pointer.hover_pos())
+        });
+        if delta == 1.0 {
+            return;
+        }
+        let zoom = (self.zoom * delta).clamp(*ZOOM.start(), *ZOOM.end());
+        if zoom == self.zoom {
+            return;
+        }
+        let anchor = pointer.filter(|p| area.contains(*p)).map_or(0.0, |p| p.y - area.top());
+        self.scroll_to = Some(((self.scroll_now + anchor) * zoom / self.zoom - anchor).max(0.0));
+        self.scroll_anim = None;
+        self.zoom = zoom;
+        Zoom::save(zoom);
+    }
+
     fn sheet(&mut self, ui: &mut Ui, position: f64, playing: bool) {
+        self.zoom_sheet(ui);
+        let z = self.zoom;
         let width = ui.available_width().floor();
+        // the page is laid out narrower by the zoom, then drawn larger by it.
+        let page_w = (width / z).floor();
         let Some(song) = &self.song else { return };
         let track = &song.score.tracks[self.track];
-        let stale = self.sheet.as_ref().is_none_or(|s| (s.2 - width).abs() > 1.0 || s.3 != self.track);
+        let stale = self.sheet.as_ref().is_none_or(|s| (s.2 - page_w).abs() > 1.0 || s.3 != self.track);
         if stale {
-            let layout = SheetLayout::new(&song.score, track, width);
+            let layout = SheetLayout::new(&song.score, track, page_w);
             let cursor = CursorMap::new(&layout, &song.timeline);
-            self.sheet = Some((layout, cursor, width, self.track));
+            self.sheet = Some((layout, cursor, page_w, self.track));
         }
         let (layout, cursor_map, _, _) = self.sheet.as_ref().unwrap();
         let cursor = if position > 0.0 || playing { cursor_map.at(position) } else { None };
@@ -1103,9 +1166,10 @@ impl App {
         {
             if self.last_system != Some(bb.system) {
                 let system = &layout.systems[bb.system];
-                let visible = system.top >= self.scroll_now && system.bottom <= self.scroll_now + view_h;
+                let (top, bottom) = (system.top * z, system.bottom * z);
+                let visible = top >= self.scroll_now && bottom <= self.scroll_now + view_h;
                 if playing || !visible {
-                    let target = (system.top - 12.0).clamp(0.0, (layout.height - view_h).max(0.0));
+                    let target = (top - 12.0).clamp(0.0, (layout.height * z - view_h).max(0.0));
                     self.scroll_anim = Some((self.scroll_now, target, Instant::now()));
                 }
                 self.last_system = Some(bb.system);
@@ -1128,20 +1192,23 @@ impl App {
         let mut seek_to = None;
         let output = area.show_viewport(ui, |ui, viewport| {
             let origin = ui.max_rect().min.to_vec2();
-            let (rect, response) = ui.allocate_exact_size(vec2(width, layout.height), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(width, layout.height * z), Sense::click());
             let paint = sheet::Paint { score: &song.score, track, layout, cursor };
-            let spots = paint.draw(ui.painter(), origin, viewport);
+            // the zoom about the page's corner: what the pen draws through, undone for the pointer.
+            let zoom = TSTransform::new(origin * (1.0 - z), z);
+            let visible = Rect::from_min_max((viewport.min.to_vec2() / z).to_pos2(), (viewport.max.to_vec2() / z).to_pos2());
+            let spots = paint.draw(&sheet::Pen::new(ui.painter(), origin, z), origin, visible);
             if response.clicked()
                 && let Some(p) = response.interact_pointer_pos()
-                && let Some((bar, tick)) = layout.hit(p - origin)
+                && let Some((bar, tick)) = layout.hit(zoom.inverse() * p - origin)
             {
                 seek_to = cursor_map.time_of(bar, tick, &song.timeline, position);
             }
             // the chord under the pointer: its name, how to hold it in the track's tuning and which finger is which.
             if let Some(hover) = response.hover_pos()
-                && let Some(spot) = spots.iter().find(|s| s.rect.contains(hover))
+                && let Some(spot) = spots.iter().find(|s| s.rect.contains(zoom.inverse() * hover))
             {
-                chord_tooltip(ui.ctx(), &spot.name, &track.tuning, spot.rect);
+                chord_tooltip(ui.ctx(), &spot.name, &track.tuning, zoom * spot.rect);
             }
             let _ = rect;
         });

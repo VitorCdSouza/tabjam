@@ -78,7 +78,7 @@ impl ToneAdvice {
 }
 
 // bumped when the blocks or the prompt change, so older answers are asked again.
-const VERSION: &str = "v2";
+const VERSION: &str = "v4";
 const MODEL: &str = "sonnet";
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -166,6 +166,47 @@ impl ToneAdvisor {
     }
 }
 
+/// The Tank-G's factory preamps by `Tipo`, from the M-Vave manual's chart (as copied by the tank-g-controller
+/// project): the model each is based on and how much it breaks up. `None` is a slot whose sound is not known: M-EFCS
+/// stored a community amp capture in slot 2 while the protocol was captured on 2026-10-09, and it may still be there.
+const AMPS: [Option<&str>; 9] = [
+    Some("VOX AC30HW Normal: British clean, bright and articulate"),
+    None,
+    Some("Bogner Shiva: boutique overdrive, warm smooth mids"),
+    Some("Marshall JTM45 OD: vintage overdrive, dynamic"),
+    Some("Marshall Plexi 100: saturated crunch, 60s/70s rock"),
+    Some("Marshall JCM800: classic hard rock distortion"),
+    Some("EVH 5150 Lead: modern high gain"),
+    Some("ENGL Powerball: modern European high gain"),
+    Some("Mesa Boogie Dual Rectifier: heavy modern high gain"),
+];
+
+/// The factory cabinet IRs by `IR`, from the same chart. Slot 3 may hold the community IR M-EFCS stored there on
+/// 2026-10-09.
+const IRS: [Option<&str>; 8] = [
+    Some("VHT Deliverance 4x12"),
+    Some("Sperimental 4x12"),
+    None,
+    Some("Mesa Boogie 4x12"),
+    Some("Fender Champ 1x8"),
+    Some("Fender Pro Junior 1x10"),
+    Some("Marshall 1960 V30 4x12"),
+    Some("Diezel V30 4x12"),
+];
+
+// the slots a tone may pick: the ones whose sound is known.
+fn known(slots: &[Option<&str>]) -> Vec<i32> {
+    (1..).zip(slots).filter(|(_, name)| name.is_some()).map(|(n, _)| n).collect()
+}
+
+fn listed(slots: &[Option<&str>]) -> String {
+    (1..)
+        .zip(slots)
+        .filter_map(|(n, name)| name.map(|name| format!("    {n}. {name}")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // one object per block, with `on` and the controls as the panel shows them.
 pub fn schema() -> String {
     let mut properties = serde_json::Map::new();
@@ -178,9 +219,11 @@ pub fn schema() -> String {
         for c in block.controls {
             controls.insert(
                 c.label.into(),
-                match c.names {
-                    Some(options) => json!({ "type": "string", "enum": options }),
-                    None => json!({ "type": "integer", "minimum": c.min, "maximum": c.max }),
+                match (c.names, block.name, c.label) {
+                    (Some(options), _, _) => json!({ "type": "string", "enum": options }),
+                    (None, "AMP", "Tipo") => json!({ "type": "integer", "enum": known(&AMPS) }),
+                    (None, "CAB", "IR") => json!({ "type": "integer", "enum": known(&IRS) }),
+                    _ => json!({ "type": "integer", "minimum": c.min, "maximum": c.max }),
                 },
             );
             names.push(json!(c.label));
@@ -200,15 +243,24 @@ fn prompt(r: &ToneRequest) -> String {
 to the recorded tone of this part:
 
 Song: "{}" by {}
-Part: {} ({})
+Part: {}
+
+The part's name is the tab's track name, written by whoever made the tab: words like "Lead" or
+"Main" there do not mean the part is a solo or distorted. "{}" is only the MIDI sound the tab
+site plays the track with, not the recorded tone, so do not take gain from it. Judge the tone
+from what you know of the recording.
 
 The Tank-G chain is GATE, AMP, MOD, DLY, REV, CAB, and the answer fills one object per block:
-- GATE: noise gate; `Limiar` is the threshold, 1–100. `on` false turns it off.
-- AMP: preamp. `Tipo` picks one of the pedal's 9 preamp models (1–9); the manual's list of them
-  is not available here, so if you do not know which Tank-G model is which, keep the type you
-  would guess and name in the summary the kind of amp you aimed for. Gain, Treble, Middle, Bass
-  and Volume go 0–127 (factory presets sit between about 40 and 115). Keep Volume between 70 and
-  95 so the level does not jump between songs.
+- GATE: noise gate; `Limiar` is the threshold, 1–100. `on` false turns it off. A gate cuts the
+  tail of ringing notes, so leave it off for clean and edge-of-breakup parts and turn it on only
+  for high-gain parts, where it keeps the hiss down between phrases.
+- AMP: preamp. `Tipo` picks the preamp model, one of these (the only ones you may use):
+{}
+  Pick the model closest to the amp and the amount of breakup on the recording: a clean part
+  gets a clean model, not a drive model with the Gain turned down. Gain, Treble, Middle, Bass
+  and Volume go 0–127 (factory presets sit between about 40 and 115); Gain is relative to the
+  model, so a clean model takes more of it before it breaks up. Keep Volume between 70 and 95
+  so the level does not jump between songs.
 - MOD: Chorus, Phaser or Tremolo in `FX`, with `Speed` 0–100.
 - DLY: `Mix` 1–100 (wet amount) and `Time` 0–100 (repeat time).
 - REV: `Decay` 1–100 and `Mix` 0–100.
@@ -218,13 +270,23 @@ to Decay 4–10 with Mix 1–9 (Mix 1 in most), DLY to Mix 7 or 20 with Time 30�
 to 0–5; a REV Mix of 20 is already a huge wash. Turn MOD, DLY and REV off unless that effect is
 clearly audible on the recording's guitar: a dry recording gets them off, not set low. When
 one is on, stay within the factory amounts above.
-- CAB: `IR` picks one of 8 cabinet impulse responses (1–8). `on` false bypasses the cabinet;
-  keep it on, since the pedal goes to headphones or an interface.
+- CAB: `IR` picks the cabinet impulse response, one of these (the only ones you may use):
+{}
+  Match the cabinet to the amp on the recording. `on` false bypasses the cabinet; keep it on,
+  since the pedal goes to headphones or an interface.
 
-The guitarist plays one sound for the whole song, so pick the setting that serves the part
-best overall. Write `summary` in Brazilian Portuguese, two or three plain sentences without
-markdown: the tone you aimed for and the guitar's pickup and tone settings that help."#,
-        r.title, r.artist, r.track, r.instrument
+The guitarist plays one sound for the whole song, so pick the setting for the part's main
+riff or rhythm, which fills most of the song, rather than for a solo or a short louder section.
+Set Gain from how much the recorded guitar actually breaks up: clean and edge-of-breakup parts
+stay low, and only parts that are clearly distorted on the record get high gain. Write
+`summary` in Brazilian Portuguese, two or three plain sentences without markdown: the amp and
+cabinet you picked and why, and the guitar's pickup and tone settings that help."#,
+        r.title,
+        r.artist,
+        r.track,
+        r.instrument,
+        listed(&AMPS),
+        listed(&IRS)
     )
 }
 
@@ -267,5 +329,26 @@ impl ToneSlotState {
 
     pub fn save(&self, path: &Path) {
         crate::state::save_json(path, self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_slots_are_left_out() {
+        let schema: Value = serde_json::from_str(&schema()).unwrap();
+        assert_eq!(schema["properties"]["AMP"]["properties"]["Tipo"]["enum"], json!([1, 3, 4, 5, 6, 7, 8, 9]));
+        assert_eq!(schema["properties"]["CAB"]["properties"]["IR"]["enum"], json!([1, 2, 4, 5, 6, 7, 8]));
+        let text = prompt(&ToneRequest {
+            song_id: 439,
+            title: "Californication".into(),
+            artist: "Red Hot Chili Peppers".into(),
+            track: "Rhythm Guitar".into(),
+            instrument: "Electric Guitar (clean)".into(),
+        });
+        assert!(text.contains("    1. VOX AC30HW Normal") && !text.contains("Twin") && !text.contains("Electrovoice"));
+        assert!(text.contains("    5. Fender Champ 1x8") && !text.contains("{}"));
     }
 }

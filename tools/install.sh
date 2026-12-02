@@ -35,7 +35,7 @@ Exec=$dest/TabJam
 Icon=tabjam
 Terminal=false
 Categories=AudioVideo;Audio;Music;
-StartupWMClass=TabJam
+StartupWMClass=tabjam
 DESKTOP
 
 update-desktop-database -q "$data/applications" 2>/dev/null || true

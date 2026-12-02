@@ -3,11 +3,15 @@
 //! vibrato), a beat cursor that glides between beats while the song plays, and the current bar lit. It takes the
 //! place of alphaTab's tab renderer, without its TAB clef, as the earlier .NET version had it. Drum tracks get a five-line
 //! percussion staff instead, each drum on its line or space with its head, stems up and beams over the staff.
+//!
+//! The page has a zoom of its own, apart from the window's: it is laid out at the width divided by the zoom and
+//! drawn through a [`Pen`] that scales every shape and font size, so a zoomed tab stays sharp.
 
 use std::collections::BTreeMap;
 
 use eframe::egui::epaint::EllipseShape;
-use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use eframe::egui::emath::TSTransform;
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 use super::theme::{self, BG, BRASS, COPPER, FAINT, INK, ROW, SUBTLE, alpha, bold, mono};
 use crate::score::{Beat, Brush, Harmonic, MasterBar, Note, QUARTER_TICKS, Score, Slide, Stroke as Pick, Track};
@@ -114,6 +118,52 @@ fn fret_text(note: &Note, first: bool) -> String {
 
 fn trim(v: f64) -> String {
     if v.fract().abs() < 0.01 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
+}
+
+/// A painter for the page at a zoom: points are drawn scaled by `zoom` about `base`, the page's top left on screen.
+/// Callers keep working in unzoomed coordinates; what it gives back (text rects) is in those too.
+pub struct Pen<'a> {
+    painter: &'a Painter,
+    zoom: TSTransform,
+}
+
+impl<'a> Pen<'a> {
+    pub fn new(painter: &'a Painter, base: Vec2, zoom: f32) -> Pen<'a> {
+        Pen { painter, zoom: TSTransform::new(base * (1.0 - zoom), zoom) }
+    }
+
+    pub fn add(&self, shape: impl Into<Shape>) {
+        let mut shape = shape.into();
+        shape.transform(self.zoom);
+        self.painter.add(shape);
+    }
+
+    pub fn line_segment(&self, points: [Pos2; 2], stroke: impl Into<Stroke>) {
+        self.add(Shape::line_segment(points, stroke));
+    }
+
+    pub fn circle_filled(&self, center: Pos2, radius: f32, color: Color32) {
+        self.add(Shape::circle_filled(center, radius, color));
+    }
+
+    pub fn circle_stroke(&self, center: Pos2, radius: f32, stroke: impl Into<Stroke>) {
+        self.add(Shape::circle_stroke(center, radius, stroke));
+    }
+
+    pub fn rect_filled(&self, rect: Rect, corner_radius: f32, color: Color32) {
+        self.add(Shape::rect_filled(rect, corner_radius, color));
+    }
+
+    // laid out at the zoomed size rather than scaled, so the glyphs are drawn for it.
+    pub fn text(&self, pos: Pos2, anchor: Align2, text: impl ToString, font: FontId, color: Color32) -> Rect {
+        let font = FontId::new(font.size * self.zoom.scaling, font.family);
+        let r = self.painter.text(self.zoom * pos, anchor, text, font, color);
+        self.zoom.inverse() * r
+    }
+
+    pub fn text_width(&self, text: &str, font: &FontId) -> f32 {
+        theme::text_width_painter(self.painter, text, font)
+    }
 }
 
 fn char_w() -> f32 {
@@ -396,7 +446,7 @@ pub struct Paint<'a> {
 
 impl Paint<'_> {
     /// Draws the systems that cross `visible` (page coordinates), with the page's origin at `origin`.
-    pub fn draw(&self, painter: &Painter, origin: Vec2, visible: Rect) -> Vec<ChordSpot> {
+    pub fn draw(&self, painter: &Pen, origin: Vec2, visible: Rect) -> Vec<ChordSpot> {
         let mut spots = Vec::new();
         let at = |p: Pos2| p + origin;
         let l = self.layout;
@@ -431,7 +481,7 @@ impl Paint<'_> {
         spots
     }
 
-    fn draw_bar(&self, painter: &Painter, origin: Vec2, s: usize, b: usize, spots: &mut Vec<ChordSpot>) {
+    fn draw_bar(&self, painter: &Pen, origin: Vec2, s: usize, b: usize, spots: &mut Vec<ChordSpot>) {
         let l = self.layout;
         let system = &l.systems[s];
         let bb = &l.bars[b];
@@ -526,7 +576,7 @@ impl Paint<'_> {
                     && let Some(text) = &beat.text
                 {
                     let x = if text_used && i == 0 && v == 0 {
-                        let w = theme::text_width_painter(painter, mb.section.as_deref().unwrap_or(""), &bold(12.5));
+                        let w = painter.text_width(mb.section.as_deref().unwrap_or(""), &bold(12.5));
                         bb.x0 + 2.0 + w + 8.0
                     } else {
                         bx - 3.0
@@ -548,7 +598,7 @@ impl Paint<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_beat(&self, painter: &Painter, origin: Vec2, system: &System, bb: &BarBox, b: usize, v: usize, i: usize, beat: &Beat, x: f32) {
+    fn draw_beat(&self, painter: &Pen, origin: Vec2, system: &System, bb: &BarBox, b: usize, v: usize, i: usize, beat: &Beat, x: f32) {
         let l = self.layout;
         let at = |p: Pos2| p + origin;
         let top = system.staff_top;
@@ -695,7 +745,7 @@ impl Paint<'_> {
 
     // stems under the staff, beamed by beat, with dots and tuplet numbers.
     #[allow(clippy::too_many_arguments)]
-    fn draw_rhythm(&self, painter: &Painter, origin: Vec2, system: &System, bb: &BarBox, b: usize, v: usize, voice: &crate::score::Voice) {
+    fn draw_rhythm(&self, painter: &Pen, origin: Vec2, system: &System, bb: &BarBox, b: usize, v: usize, voice: &crate::score::Voice) {
         let l = self.layout;
         let at = |p: Pos2| p + origin;
         let mb = &self.score.master_bars[b];
@@ -820,7 +870,7 @@ impl Paint<'_> {
     }
 
     // a drum beat's heads, with ledger lines over and under the staff, ghost notes in parentheses and the beat's dots.
-    fn draw_drums(&self, painter: &Painter, origin: Vec2, system: &System, beat: &Beat, x: f32) {
+    fn draw_drums(&self, painter: &Pen, origin: Vec2, system: &System, beat: &Beat, x: f32) {
         let l = self.layout;
         let at = |p: Pos2| p + origin;
         let hw = DRUM_GAP * 0.62;
@@ -898,14 +948,14 @@ fn flags(duration: u32) -> usize {
     }
 }
 
-fn rhythm_dots(painter: &Painter, stem_end: Pos2, dots: u32) {
+fn rhythm_dots(painter: &Pen, stem_end: Pos2, dots: u32) {
     for d in 0..dots {
         painter.circle_filled(stem_end + vec2(4.0 + d as f32 * 4.0, -2.0), 1.4, secondary());
     }
 }
 
 // rests as small shapes in the middle of the staff, as the rhythm under it would read them.
-fn draw_rest(painter: &Painter, center: Pos2, duration: u32, gap: f32) {
+fn draw_rest(painter: &Pen, center: Pos2, duration: u32, gap: f32) {
     let c = secondary();
     match duration {
         1 => {
@@ -978,7 +1028,7 @@ fn drum_default(key: u8) -> (i32, Head) {
     }
 }
 
-fn draw_head(painter: &Painter, c: Pos2, head: Head, hollow: bool, color: Color32) {
+fn draw_head(painter: &Pen, c: Pos2, head: Head, hollow: bool, color: Color32) {
     let (rx, ry) = (DRUM_GAP * 0.62, DRUM_GAP * 0.45);
     let s = Stroke::new(1.3, color);
     match head {
@@ -1010,7 +1060,7 @@ fn draw_head(painter: &Painter, c: Pos2, head: Head, hollow: bool, color: Color3
     }
 }
 
-fn arc(painter: &Painter, a: Pos2, b: Pos2, lift: f32, stroke: Stroke) {
+fn arc(painter: &Pen, a: Pos2, b: Pos2, lift: f32, stroke: Stroke) {
     let mid = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0 + lift);
     let pts: Vec<Pos2> = (0..=12)
         .map(|i| {
@@ -1022,21 +1072,21 @@ fn arc(painter: &Painter, a: Pos2, b: Pos2, lift: f32, stroke: Stroke) {
     painter.add(Shape::line(pts, stroke));
 }
 
-fn wave(painter: &Painter, start: Pos2, width: f32, height: f32, stroke: Stroke) {
+fn wave(painter: &Pen, start: Pos2, width: f32, height: f32, stroke: Stroke) {
     let step = 3.0;
     let n = (width / step).max(2.0) as usize;
     let pts: Vec<Pos2> = (0..=n).map(|i| start + vec2(i as f32 * step, if i % 2 == 0 { -height / 2.0 } else { height / 2.0 })).collect();
     painter.add(Shape::line(pts, stroke));
 }
 
-fn wave_vertical(painter: &Painter, start: Pos2, height: f32, stroke: Stroke) {
+fn wave_vertical(painter: &Pen, start: Pos2, height: f32, stroke: Stroke) {
     let step = 3.0;
     let n = (height / step).max(2.0) as usize;
     let pts: Vec<Pos2> = (0..=n).map(|i| start + vec2(if i % 2 == 0 { -1.5 } else { 1.5 }, i as f32 * step)).collect();
     painter.add(Shape::line(pts, stroke));
 }
 
-fn dashed(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+fn dashed(painter: &Pen, a: Pos2, b: Pos2, stroke: Stroke) {
     if b.x <= a.x {
         return;
     }
@@ -1045,7 +1095,7 @@ fn dashed(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 
 // a bend as tab draws it: a curve from the note up to the row above the staff, the amount over its arrow, and a
 // line back down when it releases.
-fn draw_bend(painter: &Painter, origin: Vec2, points: &[crate::score::BendPoint], x: f32, y: f32, top: f32, next_x: f32) {
+fn draw_bend(painter: &Pen, origin: Vec2, points: &[crate::score::BendPoint], x: f32, y: f32, top: f32, next_x: f32) {
     let at = |p: Pos2| p + origin;
     let max = points.iter().map(|p| p.semis).fold(0.0, f64::max);
     let last = points.last().map(|p| p.semis).unwrap_or(0.0);

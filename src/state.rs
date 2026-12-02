@@ -1,4 +1,4 @@
-//! What TabJam remembers between runs: the session, the recent songs and the track last picked per song, all in
+//! What TabJam remembers between runs: the session, the recent songs, the track last picked per song and the tab's zoom, all in
 //! $XDG_STATE_HOME/tabjam, in the same files and shapes the earlier .NET version wrote, so its state carries over.
 
 use std::collections::BTreeMap;
@@ -70,6 +70,19 @@ impl Session {
 
     pub fn save(&self) {
         save_json(&state_path("session.json"), self);
+    }
+}
+
+/// How much the tab is zoomed, from ctrl+scroll or ctrl+plus/minus over it; the rest of the window keeps its size.
+pub struct Zoom;
+
+impl Zoom {
+    pub fn load() -> Option<f32> {
+        load_json(&state_path("zoom.json"))
+    }
+
+    pub fn save(zoom: f32) {
+        save_json(&state_path("zoom.json"), &zoom);
     }
 }
 

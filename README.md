@@ -5,7 +5,9 @@ and comparing what is played with the tab.
 
 Rust, with egui/eframe for the window. The tab (and the drum staff) is drawn by
 the app itself from Songsterr's JSON, the song's MIDI is built from the same
-score and played in process by rustysynth with the Sonivox SoundFont, and
+score and played in process by rustysynth with the system's General MIDI
+SoundFont (`fluid-soundfont-gm` on Fedora; `TABJAM_SOUNDFONT` names another,
+and the small Sonivox one built into the binary plays when there is none), and
 audio goes through SDL3, which talks to PipeWire natively. TabJam began as a
 web app (Go and React), became a .NET 10/Avalonia/alphaTab app, and was then
 rewritten in Rust; the state and cache files keep the .NET version's shapes.
@@ -65,7 +67,7 @@ src/
 ├── audio/           SDL3 interop, synth output, input and YIN pitch tracker
 ├── pedal/           Tank-G: frame codec, ALSA rawmidi port, client, simulator, tones
 └── ui/              the window: top bar, sheet, highway, chord diagrams, pedal panel
-assets/              icon and SoundFont (built into the binary)
+assets/              icon and fallback SoundFont (built into the binary)
 tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
 ```
 
@@ -137,7 +139,9 @@ Working and verified on this machine:
   difficulty as songsterr's eight dots, and a filtered result opens on the part
   that matched.
 - Playback through SDL3/PipeWire with a beat cursor that glides between
-  beats and the current bar lit, click on a beat to seek.
+  beats and the current bar lit, click on a beat to seek. A picker left of
+  the play slows the song down (25% to 100% of the written tempo) at the
+  same pitch; the sheet, the lanes and the listening play follow it.
 - Listening on the pedalboard input: YIN tracker, played note against the
   notes of the beat under the cursor, octave tolerant.
 - "following" (`src/ui/highway.rs`), drawn over the sheet: one lane per string, low E
@@ -167,7 +171,7 @@ simulator; its sound, the listening and the real pedal are still to be tried
 by hand.
 
 Not done yet: the rest of the web app's player UI (mixer, fretboard, section map,
-loop and Shift+click, speed, trainer, metronome, count-in, capo, transposition,
+loop and Shift+click, trainer, metronome, count-in, capo, transposition,
 view and layout toggles, help), preferences, and packaging.
 
 ## Next: the pedal panel by hand
