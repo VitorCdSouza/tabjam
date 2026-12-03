@@ -472,10 +472,7 @@ impl App {
 
     /// Brings tab `i` to the front: the one playing pauses and keeps its place; the new one does not start by itself.
     pub fn activate(&mut self, i: usize) {
-        if i >= self.tabs.len() || i == self.active && self.cur.song.is_some() {
-            return;
-        }
-        if i == self.active {
+        if i >= self.tabs.len() || i == self.active {
             return;
         }
         let was = self.playing();
@@ -552,7 +549,9 @@ impl App {
     fn saved_tab(&self, i: usize) -> SavedTab {
         let t = &self.tabs[i];
         let s = if i == self.active { &self.cur } else { &t.parked };
-        let position = if i == self.active { self.player.as_ref().map(|p| p.position()).unwrap_or(s.position) } else { s.position };
+        // the player holds the place of the tab in front only once its song is in; before that the saved place stands.
+        let live = i == self.active && s.song.is_some();
+        let position = if live { self.player.as_ref().map(|p| p.position()).unwrap_or(s.position) } else { s.position };
         SavedTab {
             song_id: t.song_id,
             title: t.title.clone(),
