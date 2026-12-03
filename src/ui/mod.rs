@@ -818,11 +818,16 @@ impl App {
     // "tuning automático" follows the tab in front (§4.1): the panel hears of every change of song or track.
     fn update_tone(&mut self) {
         let request = self.tone_request();
+        // the song a switch paused, for the tone's toast: taken with the first request of the tab in front.
+        let paused = if request.is_some() { self.last_switch.take() } else { None };
         if let Some(p) = &mut self.pedal {
+            p.set_last_switch(paused);
             p.set_song(request);
-        } else if request.is_some() && crate::pedal::tone::ToneSlotState::load(&crate::state::data_dir().join("tank-g/tone-slot.json")).auto {
+        } else if request.is_some() && PedalPanel::auto_on_disk(self.pedal_sim) {
             // the panel is made with the first song, closed, so the suggested tone is ready when it opens.
-            self.pedal_panel().set_song(request);
+            let p = self.pedal_panel();
+            p.set_last_switch(paused);
+            p.set_song(request);
         }
     }
 
