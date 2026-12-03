@@ -776,7 +776,7 @@ impl App {
         let mut device = self.device;
         let mut channel = self.input_channel;
         let mut count_in = self.count_in_on;
-        let mut metronome = self.metronome_on;
+        let mut metronome = self.cur.sound.click_over_music;
         let mut reset_zoom = false;
         let mut rescan = false;
         let width = 520.0;
@@ -817,7 +817,7 @@ impl App {
                     count_in = !count_in;
                 }
             });
-            setting_row(ui, "Metrônomo (M)", |ui| {
+            setting_row(ui, "Metrônomo por cima da música (M)", |ui| {
                 if widgets::switch(ui, metronome, true, true).clicked() {
                     metronome = !metronome;
                 }
@@ -854,7 +854,7 @@ impl App {
             self.count_in_on = count_in;
             self.save_session();
         }
-        if metronome != self.metronome_on {
+        if metronome != self.cur.sound.click_over_music {
             self.set_metronome(metronome);
         }
         if reset_zoom {
@@ -1041,6 +1041,8 @@ const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["E"], "Escuta"),
     (&["M"], "Metrônomo"),
     (&["C"], "Contagem"),
+    (&["S"], "Abrir / fechar o som"),
+    (&["Shift", " + ", "S"], "Próxima fonte do som"),
     (&["1", " / ", "2"], "Tablatura / Highway"),
     (&["/"], "Buscar"),
     (&["P"], "Pedaleira"),

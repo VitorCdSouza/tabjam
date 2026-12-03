@@ -192,6 +192,12 @@ pub mod size {
     pub const PLAY: f32 = 80.0;
     pub const PEDAL_CHIP_H: f32 = 54.0;
     pub const SPEED_GROUP_H: f32 = 76.0;
+    /// Botão "Som" no transporte.
+    pub const SOUND_BUTTON_H: f32 = 76.0;
+    /// Popover de som.
+    pub const SOUND_POPOVER_W: f32 = 420.0;
+    pub const SOUND_SOURCE_CARD_H: f32 = 76.0;
+    pub const SOUND_PART_ROW_H: f32 = 38.0;
     pub const LISTEN_BUTTON_H: f32 = 70.0;
     pub const NOTE_BOX: [f32; 2] = [96.0, 70.0];
     pub const SWITCH: [f32; 2] = [56.0, 32.0];

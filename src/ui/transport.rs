@@ -14,9 +14,9 @@ use super::widgets::{self, icon};
 use crate::audio::chroma;
 use crate::audio::input::InputChannel;
 use crate::audio::pitch::SILENCE_RMS;
-use crate::audio::player::metronome_clicks;
 use crate::music::{format_time, note_name};
 use crate::score::Score;
+use crate::sound::SoundSource;
 use crate::theme::{color::*, font, radius, size, text};
 use crate::timeline::Timeline;
 
@@ -31,6 +31,9 @@ const CHORD_SHOWN: Duration = Duration::from_millis(1500);
 // the middle block: four 66 buttons, the 80 play with 6 either side, gaps of 10.
 const CENTER_W: f32 = 66.0 * 4.0 + 92.0 + 10.0 * 4.0;
 const COLUMN_GAP: f32 = 24.0;
+const MIN_COLUMN_GAP: f32 = 6.0;
+// the right column at its narrowest: the two mode buttons, the speed with a 64 middle, the sound button as an icon.
+const RIGHT_MIN: f32 = 66.0 * 2.0 + 10.0 + 10.0 + 112.0 + 64.0 + 4.0 + 48.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Drag {
@@ -108,7 +111,7 @@ fn snap(lines: &[f64], ms: f64) -> f64 {
 }
 
 // the written tempo (quarters per minute) at `ms`: the last one marked on a bar up to there.
-fn tempo_at(score: &Score, timeline: &Timeline, ms: f64) -> f64 {
+pub(super) fn tempo_at(score: &Score, timeline: &Timeline, ms: f64) -> f64 {
     let i = timeline.bars.partition_point(|b| timeline.tick_to_ms(b.start_tick) <= ms + 0.5).saturating_sub(1);
     let bars = timeline.bars.get(..=i).unwrap_or(&[]);
     bars.iter().rev().find_map(|b| score.master_bars[b.master].tempo.filter(|t| *t > 0.0)).unwrap_or(120.0)
@@ -211,20 +214,21 @@ impl App {
     /// Called every frame. The player goes back to A on the sample it passes B, so nothing is left to do here.
     pub(super) fn loop_tick(&mut self) {}
 
-    /// The tab in front's loop reaches the player, with the metronome's beats for its song and whether it clicks.
+    /// The tab in front's loop reaches the player, with the metronome's clicks for its song.
     pub(super) fn apply_loop(&mut self) {
-        let Some(p) = &self.player else { return };
-        p.set_loop(self.cur.loop_ab);
-        p.set_clicks(self.cur.song.as_ref().map(|s| metronome_clicks(&s.score, &s.timeline)).unwrap_or_default());
-        p.set_metronome(self.metronome_on);
+        if let Some(p) = &self.player {
+            p.set_loop(self.cur.loop_ab);
+        }
+        self.apply_clicks();
     }
 
-    /// M: the metronome on or off.
+    /// M: the click over the music on or off. With the click alone it is on and stays on.
     pub(super) fn set_metronome(&mut self, on: bool) {
-        self.metronome_on = on;
-        if let Some(p) = &self.player {
-            p.set_metronome(on);
+        if self.cur.sound.source == SoundSource::ClickOnly || self.cur.sound.click_over_music == on {
+            return;
         }
+        self.cur.sound.click_over_music = on;
+        self.sound_changed();
         self.save_session();
     }
 
@@ -241,6 +245,7 @@ impl App {
         self.seek_row(ui, seek);
         self.controls_row(ui, controls);
         self.input_menu(ui.ctx());
+        self.sound_popover(ui.ctx());
     }
 
     // ------------------------------------------------------------------ seek row (§6.1)
@@ -404,17 +409,23 @@ impl App {
     // ------------------------------------------------------------------ controls row (§6.2)
 
     fn controls_row(&mut self, ui: &mut Ui, row: Rect) {
-        let center = Rect::from_center_size(row.center(), vec2(CENTER_W, row.height()));
-        let left = Rect::from_min_max(row.min, pos2(center.left() - COLUMN_GAP, row.bottom()));
-        let right = Rect::from_min_max(pos2(center.right() + COLUMN_GAP, row.top()), row.max);
+        // the middle block stays in the middle while the right column has its least; in a narrow window the gaps
+        // close first, then the middle moves left.
+        let half = (row.width() - CENTER_W) / 2.0;
+        let gap = (COLUMN_GAP - (RIGHT_MIN - (half - COLUMN_GAP)).max(0.0)).max(MIN_COLUMN_GAP);
+        let shift = (RIGHT_MIN - (half - gap)).max(0.0);
+        let center = Rect::from_center_size(row.center() - vec2(shift, 0.0), vec2(CENTER_W, row.height()));
+        let left = Rect::from_min_max(row.min, pos2(center.left() - gap, row.bottom()));
+        let right = Rect::from_min_max(pos2(center.right() + gap, row.top()), row.max);
         self.center_controls(ui, center);
         ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
             ui.set_clip_rect(left.expand(2.0));
             self.listen_block(ui, left);
         });
+        let top = ui.max_rect().top();
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
             ui.set_clip_rect(right.expand2(vec2(2.0, 8.0)));
-            self.speed_block(ui, right);
+            self.speed_block(ui, right, top);
         });
     }
 
@@ -673,20 +684,26 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------------ right: speed, metronome, count-in
+    // ------------------------------------------------------------------ right: sound, speed, metronome, count-in
 
-    fn speed_block(&mut self, ui: &mut Ui, col: Rect) {
+    fn speed_block(&mut self, ui: &mut Ui, col: Rect, top: f32) {
         let has_song = self.cur.song.is_some();
         let cy = col.center().y;
         let modes = 66.0 * 2.0 + 10.0;
-        // the middle column shrinks, and its bpm line with it, before anything overlaps.
-        let mid = (col.width() - modes - 10.0 - 112.0).clamp(72.0, 100.0);
+        let p = ui.painter().clone();
+        // the sound button takes what it would like; then the speed's middle column shrinks, and its bpm line with it,
+        // and then the sound button gives up its words for an icon.
+        let sound_want = self.sound_button_width(&p);
+        let mid = (col.width() - modes - 10.0 - 112.0 - 4.0 - sound_want).clamp(72.0, 100.0);
+        let mid = mid.min((col.width() - modes - 10.0 - 112.0 - 4.0 - 48.0).max(64.0));
         let group_w = 112.0 + mid;
         let count = Rect::from_min_size(pos2(col.right() - 66.0, cy - 35.0), vec2(66.0, 70.0));
         let metronome = count.translate(vec2(-76.0, 0.0));
         let group = Rect::from_min_size(pos2(metronome.left() - 10.0 - group_w, cy - size::SPEED_GROUP_H / 2.0), vec2(group_w, size::SPEED_GROUP_H));
+        let sound_w = sound_want.min(group.left() - 4.0 - col.left()).max(48.0);
+        let sound = Rect::from_min_size(pos2(group.left() - 4.0 - sound_w, cy - size::SOUND_BUTTON_H / 2.0), vec2(sound_w, size::SOUND_BUTTON_H));
+        self.sound_button(ui, sound, top);
 
-        let p = ui.painter().clone();
         p.rect(group, radius::XL, BG_0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let speed = self.cur.speed;
         let minus = Rect::from_center_size(pos2(group.left() + 6.0 + 22.0, cy), vec2(44.0, 44.0));
@@ -716,9 +733,13 @@ impl App {
             self.set_speed(100);
         }
 
-        let on = self.metronome_on;
+        // with the click alone the metronome is on and locked: it shows on and takes no click.
+        let locked = self.cur.sound.source == SoundSource::ClickOnly;
+        let on = self.cur.sound.clicking();
         let put = |ui: &mut Ui, r: Rect, f: &mut dyn FnMut(&mut Ui) -> Response| ui.scope_builder(UiBuilder::new().max_rect(r), |ui| f(ui)).inner;
-        if put(ui, metronome, &mut |ui| widgets::mode_button(ui, icon::metronome, "Metrônomo", on, has_song)).on_hover_text("Metrônomo (M)").clicked() {
+        let tip = if locked { "Ligado pela fonte Só metrônomo" } else { "Metrônomo por cima da música (M)" };
+        let r = put(ui, metronome, &mut |ui| widgets::mode_button(ui, icon::metronome, "Metrônomo", on, has_song)).on_hover_text(tip);
+        if r.clicked() && !locked {
             self.set_metronome(!on);
         }
         let on = self.count_in_on;
