@@ -1167,6 +1167,8 @@ impl App {
     fn escape(&mut self) {
         if self.count_end.is_some() {
             self.count_end = None;
+        } else if self.transport.menu_open {
+            self.transport.menu_open = false;
         } else if self.search.open {
             self.close_search();
         } else if self.help_open || self.prefs_open {

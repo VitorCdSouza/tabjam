@@ -44,7 +44,7 @@ pub struct TransportState {
     drag: Option<Drag>,
     // where a playhead drag stands, in ms; the song seeks there when it is let go.
     drag_ms: f64,
-    menu_open: bool,
+    pub menu_open: bool,
     // the "▾" that opens the menu: the menu grows up from it, and a click on it is not a click outside.
     menu_anchor: Option<Rect>,
     quiet_since: Option<Instant>,
