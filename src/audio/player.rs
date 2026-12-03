@@ -13,6 +13,10 @@
 //!
 //! The listening play lives here too: given the times of the beats that wait for a note, the player stops on the
 //! sample a waited beat starts at, before its notes sound, until the UI lets it through.
+//!
+//! So do the A–B loop and the metronome, both on the sample: passing B jumps back to A with the notes let go, and the
+//! metronome's click is a short tone mixed over the synth on every beat of the song's own time (its tempo map and time
+//! signatures), so it slows down with the song and never touches a channel the song plays on.
 
 use std::fs::File;
 use std::io::{BufReader, Cursor};
@@ -23,7 +27,8 @@ use std::time::{Duration, Instant};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
 use super::sdl::{RATE, Stream};
-use crate::timeline::{MidiEvent, MidiKind};
+use crate::score::{QUARTER_TICKS, Score};
+use crate::timeline::{MidiEvent, MidiKind, Timeline};
 
 static SOUNDFONT: &[u8] = include_bytes!("../../assets/sonivox.sf2");
 // where the distributions put a General MIDI SoundFont; `TABJAM_SOUNDFONT` names another.
@@ -35,6 +40,9 @@ const SYSTEM_SOUNDFONTS: &[&str] = &[
 ];
 // how long the stream stays open after the song stops: time for the last notes to ring out.
 const RING_OUT: Duration = Duration::from_secs(3);
+// the metronome's click: a short sine that dies away; the bar's first beat higher and louder.
+const CLICK_SAMPLES: usize = (RATE as usize) / 25;
+const CLICK_DECAY: f32 = RATE as f32 * 0.008;
 
 #[derive(Clone, Copy)]
 pub struct ChannelSetup {
@@ -61,6 +69,14 @@ struct State {
     next_wait: usize,
     released: Option<usize>,
     waiting: Option<usize>,
+    // the A–B loop in ms: passing B goes back to A.
+    loop_ab: Option<(f64, f64)>,
+    // the metronome's beats in song ms, true on a bar's first beat; the next one ahead, and the click sounding (samples
+    // into it, accent).
+    clicks: Arc<Vec<(f64, bool)>>,
+    next_click: usize,
+    metronome: bool,
+    click: Option<(usize, bool)>,
     left: Vec<f32>,
     right: Vec<f32>,
     // when the song last stopped without waiting for a note; the stream closes a while after.
@@ -119,12 +135,29 @@ impl State {
     }
 
     fn seek(&mut self, ms: f64) {
+        self.place(ms);
+        self.synth.note_off_all(true);
+        self.apply_setup();
+    }
+
+    // the position moves to `ms` with every list's next entry after it; what sounds is left to the caller.
+    fn place(&mut self, ms: f64) {
         self.at = Self::sample_of(ms);
         self.next = self.events.partition_point(|e| e.ms < ms);
         self.next_wait = self.waits.partition_point(|w| *w < ms - 0.5);
+        self.next_click = self.clicks.partition_point(|c| c.0 < ms - 0.5);
         self.waiting = None;
-        self.synth.note_off_all(true);
-        self.apply_setup();
+    }
+
+    // the loop goes back to A: the notes still sounding are let go (their release rings, nothing clicks) and the
+    // bends straighten, so A starts as it does from a stop.
+    fn jump(&mut self, ms: f64) {
+        self.place(ms);
+        self.released = None;
+        self.synth.note_off_all(false);
+        for c in &self.setup {
+            self.synth.process_midi_message(c.channel as i32, 0xE0, 0, 64);
+        }
     }
 
     fn fill(&mut self, out: &mut [f32]) {
@@ -149,6 +182,24 @@ impl State {
                     }
                     chunk = chunk.min(self.frames_for(ws - now));
                 }
+                // B ends the chunk too, so the jump back falls on its sample.
+                if let Some((_, b)) = self.loop_ab {
+                    let bs = Self::sample_of(b);
+                    if bs > now {
+                        chunk = chunk.min(self.frames_for(bs - now));
+                    }
+                }
+                while let Some(&(ms, accent)) = self.clicks.get(self.next_click) {
+                    let cs = Self::sample_of(ms);
+                    if cs > now {
+                        chunk = chunk.min(self.frames_for(cs - now));
+                        break;
+                    }
+                    if self.metronome {
+                        self.click = Some((0, accent));
+                    }
+                    self.next_click += 1;
+                }
                 while let Some(&e) = self.events.get(self.next) {
                     let es = Self::sample_of(e.ms);
                     if es > now {
@@ -166,11 +217,20 @@ impl State {
             let (l, r) = (&mut self.left[..chunk], &mut self.right[..chunk]);
             self.synth.render(l, r);
             for i in 0..chunk {
-                out[2 * (done + i)] = self.left[i];
-                out[2 * (done + i) + 1] = self.right[i];
+                let click = self.click.map(|(n, accent)| click_sample(n, accent)).unwrap_or(0.0);
+                self.click = self.click.and_then(|(n, accent)| (n + 1 < CLICK_SAMPLES).then_some((n + 1, accent)));
+                out[2 * (done + i)] = self.left[i] + click;
+                out[2 * (done + i) + 1] = self.right[i] + click;
             }
             if self.playing {
+                let before = self.at;
                 self.at += chunk as f64 * self.speed;
+                if let Some((a, b)) = self.loop_ab {
+                    let bs = Self::sample_of(b);
+                    if before < bs && self.at >= bs {
+                        self.jump(a);
+                    }
+                }
             }
             done += chunk;
         }
@@ -200,6 +260,11 @@ impl Player {
             next_wait: 0,
             released: None,
             waiting: None,
+            loop_ab: None,
+            clicks: Arc::new(vec![]),
+            next_click: 0,
+            metronome: false,
+            click: None,
             left: vec![0.0; 512],
             right: vec![0.0; 512],
             quiet_since: None,
@@ -267,6 +332,8 @@ impl Player {
         s.playing = false;
         s.waits.clear();
         s.released = None;
+        s.loop_ab = None;
+        s.clicks = Arc::new(vec![]);
         s.seek(0.0);
     }
 
@@ -324,6 +391,23 @@ impl Player {
         s.waiting = None;
     }
 
+    // the A–B loop in ms, or none. A position past B plays on: the loop takes it back only when it crosses B.
+    pub fn set_loop(&self, ab: Option<(f64, f64)>) {
+        self.state.lock().unwrap().loop_ab = ab.filter(|(a, b)| b > a);
+    }
+
+    // the metronome's beats for the song loaded, from `metronome_clicks`.
+    pub fn set_clicks(&self, clicks: Vec<(f64, bool)>) {
+        let mut s = self.state.lock().unwrap();
+        let now = s.ms();
+        s.next_click = clicks.partition_point(|c| c.0 < now - 0.5);
+        s.clicks = Arc::new(clicks);
+    }
+
+    pub fn set_metronome(&self, on: bool) {
+        self.state.lock().unwrap().metronome = on;
+    }
+
     // the waited beat's time while the player stands on it.
     pub fn waiting(&self) -> Option<f64> {
         let s = self.state.lock().unwrap();
@@ -339,6 +423,35 @@ impl Player {
             s.playing = true;
         }
     }
+}
+
+// sample `n` of the metronome's click.
+fn click_sample(n: usize, accent: bool) -> f32 {
+    let (freq, gain) = if accent { (1760.0, 0.5) } else { (1320.0, 0.32) };
+    let t = n as f32 / RATE as f32;
+    // a few samples of attack, so the tone does not start on a step.
+    let attack = (n as f32 / 24.0).min(1.0);
+    gain * attack * (-(n as f32) / CLICK_DECAY).exp() * (std::f32::consts::TAU * freq * t).sin()
+}
+
+/// The metronome's beats in song ms, in the order they play, true on each bar's first beat. A beat is the time
+/// signature's note (a quarter in 3/4, an eighth in 7/8), except in compound time (6/8, 9/8, 12/16), where it is three
+/// of them, as it is counted.
+pub fn metronome_clicks(score: &Score, timeline: &Timeline) -> Vec<(f64, bool)> {
+    let mut out = Vec::new();
+    for bar in &timeline.bars {
+        let m = &score.master_bars[bar.master];
+        let (num, den) = (m.num.max(1), m.den.max(1));
+        let note = QUARTER_TICKS * 4.0 / den as f64;
+        let (beats, beat) = if den >= 8 && num > 3 && num % 3 == 0 { (num / 3, note * 3.0) } else { (num, note) };
+        for k in 0..beats {
+            let tick = bar.start_tick + beat * k as f64;
+            if tick < bar.end_tick - 0.5 {
+                out.push((timeline.tick_to_ms(tick), k == 0));
+            }
+        }
+    }
+    out
 }
 
 fn synthesizer(font: SoundFont) -> Result<Synthesizer, String> {
@@ -393,6 +506,11 @@ mod tests {
             next_wait: 0,
             released: None,
             waiting: None,
+            loop_ab: None,
+            clicks: Arc::new(vec![]),
+            next_click: 0,
+            metronome: false,
+            click: None,
             left: vec![0.0; 512],
             right: vec![0.0; 512],
             quiet_since: None,
@@ -420,5 +538,54 @@ mod tests {
         s.fill(&mut vec![0.0; RATE as usize * 2]);
         assert_eq!(s.waiting, Some(0));
         assert!((s.ms() - 250.0).abs() < 0.1, "{}", s.ms());
+    }
+
+    // the loop goes back to A on the sample B falls on, and plays A's notes again.
+    #[test]
+    fn loop_wraps_at_b() {
+        let on = |ms| MidiEvent { ms, channel: 0, kind: MidiKind::NoteOn { key: 60, velocity: 100 } };
+        let mut s = state(vec![on(50.0), on(200.0)], 1.0);
+        s.loop_ab = Some((100.0, 300.0));
+        // 300 ms to B, then 150 more from A.
+        s.fill(&mut vec![0.0; (RATE as f64 * 0.45) as usize * 2]);
+        assert!((s.ms() - 250.0).abs() < 0.1, "{}", s.ms());
+        assert_eq!(s.next, 2);
+        // a position already past B plays on.
+        s.seek(400.0);
+        s.fill(&mut vec![0.0; RATE as usize / 10 * 2]);
+        assert!((s.ms() - 500.0).abs() < 0.1, "{}", s.ms());
+    }
+
+    // the metronome clicks on its beats, and only when on.
+    #[test]
+    fn metronome_clicks_on_the_beats() {
+        let mut s = state(vec![], 1.0);
+        s.clicks = Arc::new(vec![(0.0, true), (500.0, false), (1000.0, false)]);
+        s.fill(&mut vec![0.0; (RATE as f64 * 0.6) as usize * 2]);
+        assert_eq!(s.next_click, 2);
+        assert!(s.click.is_none());
+        let mut s = state(vec![], 1.0);
+        s.clicks = Arc::new(vec![(0.0, true), (500.0, false)]);
+        s.metronome = true;
+        let mut out = vec![0.0; 2000];
+        s.fill(&mut out);
+        assert!(out.iter().any(|x| x.abs() > 0.05));
+    }
+
+    fn bar(num: u32, den: u32, tempo: Option<f64>) -> crate::score::MasterBar {
+        crate::score::MasterBar { num, den, tempo, ..Default::default() }
+    }
+
+    // 4/4 and 3/4 at 120 click every 500 ms; 6/8 at 60 clicks two dotted quarters of 1500 ms.
+    #[test]
+    fn beats_follow_signatures_and_tempo() {
+        let bars = vec![bar(4, 4, Some(120.0)), bar(3, 4, None), bar(6, 8, Some(60.0))];
+        let score = Score { title: String::new(), artist: String::new(), master_bars: bars, tracks: vec![] };
+        let timeline = Timeline::new(&score);
+        let clicks = metronome_clicks(&score, &timeline);
+        let ms: Vec<f64> = clicks.iter().map(|c| c.0).collect();
+        assert_eq!(ms, vec![0.0, 500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 5000.0]);
+        let accents: Vec<usize> = clicks.iter().enumerate().filter(|c| c.1.1).map(|c| c.0).collect();
+        assert_eq!(accents, vec![0, 4, 7]);
     }
 }
