@@ -381,7 +381,13 @@ fn a_volume_step_for_a_tab_in_the_back_is_dropped() {
     rig.panel.sh().tone_slot.reference = Some(-20.0);
     rig.play(0.025, 30);
     assert_eq!(rig.panel.sh().queued, 1, "a step up for A is queued");
+    let before = rig.sim.0.lock().unwrap().live[VOLUME];
     rig.panel.set_song(Some(b.clone()));
+    // the song plays on B, so B's tone waits: only A's queued step could move the volume now, and it must not.
+    rig.panel.set_audio_playing(true);
+    rig.settle();
+    assert_eq!(rig.sim.0.lock().unwrap().live[VOLUME], before, "A's step is dropped once B is in front");
+    rig.panel.set_audio_playing(false);
     rig.settle();
     assert_eq!(rig.sim.0.lock().unwrap().live[VOLUME], 40, "B's 9D starts at its own volume, not A's step");
 }

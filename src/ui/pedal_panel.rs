@@ -101,6 +101,8 @@ pub struct Shared {
     tone_live: Option<Preset>,
     // a write that failed is not retried in a loop: only after the next event (a new tab, the flag, a retry).
     tone_blocked: Option<String>,
+    // the matched volume of 9D is remembered but not stored yet: storing reloads 9D, which waits for the song to stop.
+    volume_unsaved: bool,
     /// The key of the tone whose volume the level matching is moving.
     pub matching: Option<String>,
     /// The tuning card's line: the level matching's progress.
@@ -133,6 +135,7 @@ impl Shared {
             in_9d: None,
             tone_live: None,
             tone_blocked: None,
+            volume_unsaved: false,
             matching: None,
             note: String::new(),
             restore: None,
@@ -549,18 +552,66 @@ impl Worker {
                 (Some((request, tone)), Some(active))
                     if request == active
                         && sh.tone_blocked.as_ref() != Some(&request.key())
-                        && (sh.in_9d.as_ref() != Some(request) || sh.sounding != Some(TONE_SLOT)) =>
+                        && (sh.in_9d.as_ref() != Some(request) || sh.sounding != Some(TONE_SLOT))
+                        // a preset the poll cannot name (BANK± browsing) is not a reason to pull the pedal back.
+                        && !(sh.sounding.is_none() && sh.in_9d.as_ref() == Some(request)) =>
                 {
                     Some((request.clone(), tone.clone()))
                 }
                 _ => None,
             }
         };
-        let Some((request, tone)) = todo else { return };
+        let Some((request, tone)) = todo else {
+            self.tone_in_place();
+            return;
+        };
         let key = request.key();
         if !self.run(move |w| w.write_tone(request, tone)) {
             self.sh().tone_blocked = Some(key);
         }
+    }
+
+    // 9D already holds and sounds the active tab's tone: the matching picks up again if this tab's volume was never
+    // found (it stops on a switch to another tab), and a volume found while the song played is stored now.
+    fn tone_in_place(&mut self) {
+        let store = {
+            let mut sh = self.sh();
+            let Some(active) = sh.active.clone() else { return };
+            if sh.in_9d.as_ref() != Some(&active) || sh.sounding != Some(TONE_SLOT) || sh.audio_playing || sh.busy {
+                return;
+            }
+            let known = sh.tone_slot.volumes.as_ref().is_some_and(|v| v.contains_key(&active.key()));
+            if sh.matching.is_none() && !known && self.meter_on.load(Ordering::Relaxed) {
+                sh.matching = Some(active.key());
+            }
+            std::mem::take(&mut sh.volume_unsaved)
+        };
+        if store {
+            self.run(Worker::store_tone_volume);
+        }
+    }
+
+    // the live volume of 9D into the stored 9D, while 9D sounds.
+    fn store_tone_volume(&mut self) -> PedalResult<()> {
+        let vol = preset::volume();
+        let (live, table) = {
+            let sh = self.sh();
+            (sh.live.clone(), sh.table.clone())
+        };
+        let (Some(live), Some(table)) = (live, table) else { return Ok(()) };
+        let stored = from_table(&table, TONE_SLOT);
+        if stored[vol.offset] != live[vol.offset]
+            && decode_register(&self.pedal()?.read_register()?).and_then(|r| r.slot) == Some(TONE_SLOT)
+        {
+            let mut target = stored.clone();
+            target[vol.offset] = live[vol.offset];
+            self.backup_once()?;
+            self.pedal()?.save(TONE_SLOT, &target)?;
+            self.after_store()?;
+            let mut sh = self.sh();
+            sh.tone_live = sh.live.clone();
+        }
+        Ok(())
     }
 
     // stores `tone` in 9D over 9D's own bytes 18–20 and loads 9D, if `request` is still the active tab's.
@@ -598,6 +649,13 @@ impl Worker {
         } else if metering {
             target[volume.offset] = volume.stored(next_volume(volume.shown(&target), 6.0));
         }
+        // looked at again just before the pedal is touched: a tab switch or play may have come in the meantime.
+        {
+            let sh = self.sh();
+            if sh.active.as_ref() != Some(&request) || sh.audio_playing {
+                return Ok(());
+            }
+        }
         if stored != target {
             self.backup_once()?;
             // the one automatic write to the stored presets, and it is always 9D.
@@ -613,9 +671,13 @@ impl Worker {
         self.after_store()?;
         let mut sh = self.sh();
         sh.tone_live = sh.live.clone();
+        // a volume of the tone before that waited to be stored is gone with it; it is remembered per tab anyway.
+        sh.volume_unsaved = false;
         sh.matching = metering.then(|| request.key());
         sh.note.clear();
-        sh.events.push(Event::ToneIn { request: request.clone(), volume_known: known.is_some() });
+        if sh.active.as_ref() == Some(&request) {
+            sh.events.push(Event::ToneIn { request: request.clone(), volume_known: known.is_some() });
+        }
         sh.in_9d = Some(request);
         Ok(())
     }
@@ -641,29 +703,23 @@ impl Worker {
             return Ok(());
         }
         let vol = preset::volume();
-        let (live, table) = {
+        let live = {
             let mut sh = self.sh();
             sh.matching = None;
-            (sh.live.clone(), sh.table.clone())
+            sh.live.clone()
         };
-        let (Some(live), Some(table)) = (live, table) else { return Ok(()) };
+        let Some(live) = live else { return Ok(()) };
         let volume = vol.shown(&live);
         {
             let mut sh = self.sh();
             sh.tone_slot.volumes.get_or_insert_default().insert(key, volume);
             self.save_flag(&sh);
         }
-        let stored = from_table(&table, TONE_SLOT);
-        if stored[vol.offset] != live[vol.offset]
-            && decode_register(&self.pedal()?.read_register()?).and_then(|r| r.slot) == Some(TONE_SLOT)
-        {
-            let mut target = stored.clone();
-            target[vol.offset] = live[vol.offset];
-            self.backup_once()?;
-            self.pedal()?.save(TONE_SLOT, &target)?;
-            self.after_store()?;
-            let mut sh = self.sh();
-            sh.tone_live = sh.live.clone();
+        // storing reloads 9D, a click in the middle of the song: while it plays the volume waits in the live block.
+        if self.sh().audio_playing {
+            self.sh().volume_unsaved = true;
+        } else {
+            self.store_tone_volume()?;
         }
         self.sh().note = format!("Volume igualado ao do {back}: {volume}.");
         Ok(())
@@ -1119,8 +1175,13 @@ impl PedalPanel {
         match result {
             Ok(tone) => {
                 self.failed.remove(&key);
-                self.tones.insert(key, tone);
-                self.offer_tone(&request);
+                self.tones.insert(key.clone(), tone);
+                // offered to the tab in front when it shares the key (same song and track name), not only to the
+                // exact request that asked.
+                let active = self.sh().active.clone();
+                if let Some(active) = active.filter(|a| a.key() == key) {
+                    self.offer_tone(&active);
+                }
             }
             Err(why) => {
                 if self.sh().active.as_ref() == Some(&request) {

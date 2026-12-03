@@ -408,6 +408,18 @@ impl App {
     /// already open in a tab just brings that tab to the front.
     pub fn open_song(&mut self, id: i64, from: Option<SearchSong>, track: Option<usize>, replace: bool) {
         if let Some(i) = self.tabs.iter().position(|t| t.song_id == id) {
+            // a tab in the back takes the asked track before it comes to the front, so the pedal hears of one track
+            // only, not the old one first.
+            if let Some(t) = track
+                && i != self.active
+            {
+                let st = &mut self.tabs[i].parked;
+                if st.song.as_ref().is_some_and(|s| t < s.score.tracks.len()) && t != st.track {
+                    st.track = t;
+                    st.moments.clear();
+                    st.sheet = None;
+                }
+            }
             self.activate(i);
             if let Some(t) = track
                 && self.cur.song.is_some()
@@ -595,6 +607,8 @@ impl App {
         if self.cur.moments.is_empty() {
             self.prepare_track();
         }
+        // listening is global; the tab's lanes may have been parked with the other state.
+        self.cur.highway.listening = self.input.is_some();
         self.apply_waits();
         self.apply_mutes();
         self.apply_loop();
@@ -685,7 +699,9 @@ impl App {
                 return;
             }
         };
-        self.net_error = None;
+        if front {
+            self.net_error = None;
+        }
         let Loaded { song, events } = loaded;
         let setup: Vec<ChannelSetup> = song
             .score
@@ -1186,7 +1202,8 @@ impl eframe::App for App {
         self.expire_toasts();
         let playing = self.playing();
         if let Some(p) = &mut self.pedal {
-            p.set_audio_playing(playing || self.count_end.is_some());
+            // waiting for a note stops the player between beats, but the song is still being played over.
+            p.set_audio_playing(playing || self.wait_on || self.count_end.is_some());
             p.update();
             for t in p.take_toasts() {
                 self.toasts.retain(|o| o.title != t.title);
