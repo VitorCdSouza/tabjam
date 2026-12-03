@@ -367,6 +367,16 @@ pub mod icon {
         poly(p, r, &[(8.0, 4.0), (8.0, 7.0), (12.0, 12.0), (16.0, 7.0), (16.0, 4.0)], c);
         poly(p, r, &[(8.0, 20.0), (8.0, 17.0), (12.0, 12.0), (16.0, 17.0), (16.0, 20.0)], c);
     }
+    /// Piano keys (the Tab MIDI sound source): a keyboard's outline, its white keys and three black ones.
+    pub fn keys(p: &Painter, r: Rect, c: Color32) {
+        poly(p, r, &[(3.0, 5.0), (21.0, 5.0), (21.0, 19.0), (3.0, 19.0), (3.0, 5.0)], c);
+        for x in [9.0, 15.0] {
+            poly(p, r, &[(x, 13.0), (x, 19.0)], c);
+        }
+        for x in [6.5, 12.0, 17.5] {
+            p.rect_filled(Rect::from_min_max(at(r, x - 1.5, 5.0), at(r, x + 1.5, 13.0)), 0.0, c);
+        }
+    }
     pub fn metronome(p: &Painter, r: Rect, c: Color32) {
         poly(p, r, &[(9.0, 4.0), (15.0, 4.0), (19.0, 20.0), (5.0, 20.0), (9.0, 4.0)], c);
         poly(p, r, &[(12.0, 16.0), (17.0, 7.0)], c);

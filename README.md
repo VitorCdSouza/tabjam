@@ -23,6 +23,7 @@ cargo run --release -- --selftest /tmp/tabjam-selftest
 cargo run --release -- --listen "USB Composite" 10
 cargo run --release -- --pedal-sim              # the pedal panel on a simulated Tank-G
 cargo run --release -- --pedal                  # opens with the pedal drawer open
+cargo run --release -- 12 --sound               # opens with the sound popover open
 cargo run --release -- --pedal-selftest
 cargo run --release -- --pedal-probe            # reads (only) from the real pedal
 cargo run --release -- --pedal-hwtest           # writes 2A and up, then puts them back
@@ -53,6 +54,16 @@ first (`~/.local/share/tabjam/tank-g/auto-hwtest-*.bin`), then loads 1A.
 
 Needs `SDL3`, `pipewire` and `alsa-lib` from the system (`libSDL3.so.0`,
 `libasound.so.2`), loaded at run time, so building needs no headers.
+
+The "Original" sound source (the song's own recording, from a file of the
+user's; TabJam never downloads audio) reads the file with `ffmpeg` and
+separates its instruments with Demucs (`htdemucs_6s`: guitar, bass, drums,
+vocals, piano, other). `tools/install-demucs.sh` puts Demucs and a CPU build of
+PyTorch in `~/.local/share/tabjam/demucs` (about 1 GB), where TabJam looks for
+it (`TABJAM_PYTHON` names another Python). The separation runs
+`tools/separate.py`, built into the binary, takes about 0.7 s per second of
+music on this machine's 28 threads, and is kept in `~/.cache/tabjam/stems/` by
+the file's SHA-256. Without Demucs the recording plays whole.
 
 ## Layout
 
@@ -134,6 +145,17 @@ tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
   CLI when it is not on the PATH or in `~/.local/bin`.
 
 ## Status (2026-12-03)
+
+The sound source (`docs/ui-handoff-som.md`) is in: the "Som" button and its
+popover (S, Shift+S), with the tab's MIDI, the user's recording (whole at
+once, then separated; slowed down at the same pitch by WSOLA; a fixed sync
+offset), or the click alone on the tab's tempo map, with accent and eighth
+subdivision; the part of the track picked to play taken out of the sound, the
+music and click volumes, all kept per song in `sound.json`. Checked with unit
+tests and `--snapshot`, and the separation end to end on a synthetic file;
+the sound itself is still to be heard. Open from the handoff (§9): a recording
+whose tempo drifts from the tab's needs beat tracking and alignment (DTW), not
+just the fixed offset.
 
 The redesign (`docs/ui-handoff.md`) is in: song tabs that all come back on the
 next start, each with its place, speed, loop, capo and key; the A–B loop and

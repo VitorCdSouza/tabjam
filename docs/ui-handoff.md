@@ -164,7 +164,8 @@ Indicadores antes do título:
 | Velocidade | Metrônomo e contagem |
 | Loop A–B | Pedaleira e os 36 presets |
 | Capo e tom | Painel e dock abertos ou fechados |
-| Pontos e sequência da Highway | |
+| Pontos e sequência da Highway | Acento e subdivisão do clique |
+| Fonte do som, partes tiradas, arquivo e sincronia | |
 | Timbre do tuning automático | |
 
 **Tuning automático segue a aba ativa** (só com ele ligado; ver também §7.1):
@@ -280,8 +281,9 @@ Grid `1fr | auto | 1fr`, gap 24, padding `0 24 6`. O play cai no centro exato.
 - **Esperar** (W) — modo. **Só na Highway.** Na Tablatura fica desabilitado.
 
 **Direita.** Gap 10, alinhado à direita.
+- **Som:** botão de 76 de altura com a fonte do som ("Original", "Tab (MIDI)", "Só metrônomo") e o que foi tirado. Abre o popover de som. Especificação completa em `HANDOFF-som.md`.
 - **Velocidade:** grupo de 76 de altura, fundo `BG_0`, borda `LINE`, raio 14. Botões − e + de 44 (`BG_2`, raio 10). No meio, coluna de 100 com overline "VELOCIDADE", valor em `display(36)` ("75%") e "90 de 120 bpm" em `mono(12)` `TEXT_2`. Passo de 5%, de 25% a 100%. Setas ↑ ↓ também mudam. Duplo clique no valor volta a 100%.
-- **Metrônomo** (M) — modo.
+- **Metrônomo** (M) — modo: clique por cima da música. Em "Só metrônomo", fica ligado e travado.
 - **Contagem** (C) — modo, com "1·2·3" em `display(19)` no lugar do ícone. Ligado = contagem antes de tocar (count-in).
 
 **Estilos do botão de modo:**
@@ -424,6 +426,8 @@ Os widgets padrão do egui (botão, combo, slider, campo de texto) já saem com 
 | B | bypass |
 | F | modo foco |
 | ? | ajuda e atalhos |
+| S | abre / fecha o popover de som |
+| Shift+S | próxima fonte do som |
 | Ctrl+T | nova aba (abre a busca) |
 | Ctrl+W | fecha a aba |
 | Ctrl+Tab / Ctrl+Shift+Tab | próxima / anterior aba |

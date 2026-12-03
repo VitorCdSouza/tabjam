@@ -18,6 +18,7 @@ mod pedal_panel;
 mod sheet;
 mod sheet_view;
 mod song_strip;
+mod sound;
 mod theme;
 mod top_bar;
 mod transport;
@@ -37,6 +38,7 @@ use crate::music::{format_time, note_name};
 use crate::pedal::tone::ToneRequest;
 use crate::score::{self, Score};
 use crate::songsterr::{self, Client, SearchSong, SongMeta};
+use crate::sound::{ClickSettings, SoundSettings, SoundStore};
 use crate::state::{History, SavedTab, Session, SongTracks, TabsSession, Zoom};
 use crate::theme::{color, size};
 use crate::timeline::{self, MidiEvent, Timeline};
@@ -143,6 +145,8 @@ pub struct TabState {
     pub loading: Option<String>,
     pub wanted_track: Option<usize>,
     pub load_error: Option<String>,
+    // what the song plays (docs/ui-handoff-som.md), kept by song in `SoundStore`.
+    pub sound: SoundSettings,
 }
 
 impl TabState {
@@ -214,7 +218,10 @@ pub struct App {
     dock: Option<Dock>,
     help_open: bool,
     prefs_open: bool,
-    metronome_on: bool,
+    // the click's accent and subdivision, for every song; each song's source and volumes are in its `TabState`.
+    click: ClickSettings,
+    sound_store: SoundStore,
+    sound_ui: sound::SoundUi,
     count_in_on: bool,
     count_end: Option<Instant>,
 
@@ -289,7 +296,9 @@ impl App {
             dock: None,
             help_open: false,
             prefs_open: false,
-            metronome_on: false,
+            click: ClickSettings::default(),
+            sound_store: SoundStore::load(),
+            sound_ui: sound::SoundUi::default(),
             count_in_on: true,
             count_end: None,
             search: top_bar::SearchState::default(),
@@ -346,9 +355,11 @@ impl App {
         });
         app.following = saved.as_ref().is_some_and(|s| s.following) || args.iter().any(|a| a == "--following");
         if let Some(s) = &saved {
-            app.metronome_on = s.metronome;
+            app.click = s.click;
             app.count_in_on = s.count_in.unwrap_or(true);
         }
+        // the sound popover open from the start, for a look at it with `--snapshot`.
+        app.sound_ui.open = args.iter().any(|a| a == "--sound");
         if args.iter().any(|a| a == "--pedal") {
             app.show_pedal(true);
         }
@@ -596,6 +607,7 @@ impl App {
         if let Some(p) = &self.player {
             p.load(vec![], vec![], 0.0);
         }
+        self.apply_sound();
     }
 
     // the tab in front reaches the player: its song, place, speed, key, loop and mutes.
@@ -615,8 +627,8 @@ impl App {
         // listening is global; the tab's lanes may have been parked with the other state.
         self.cur.highway.listening = self.input.is_some();
         self.apply_waits();
-        self.apply_mutes();
         self.apply_loop();
+        self.apply_sound();
     }
 
     /// The song's events with the key change applied (§4 "Tom"): every note moved by `transpose` half steps; the drum
@@ -661,6 +673,7 @@ impl App {
         state.loading = Some(title.unwrap_or_default());
         state.load_error = None;
         state.wanted_track = track;
+        state.sound = self.sound_store.get(id);
         let (client, tx, wake) = (self.client.clone(), self.load_rx.0.clone(), self.egui.clone());
         std::thread::spawn(move || {
             let result = client.load(id).map(|loaded| {
@@ -727,7 +740,10 @@ impl App {
         let picked = pick.unwrap_or((song.meta.popular_track.max(0) as usize).min(count.saturating_sub(1)));
         self.tabs[i].title = song.score.title.clone();
         self.tabs[i].artist = song.score.artist.clone();
+        let (stems, _, vocal) = sound::song_stems(&song);
         let state = if front { &mut self.cur } else { &mut self.tabs[i].parked };
+        state.sound.prepare(&vocal, &stems, picked);
+        self.sound_store.put(id, &state.sound);
         state.track = picked;
         state.song = Some(song);
         state.events = events;
@@ -750,9 +766,15 @@ impl App {
         if self.cur.song.as_ref().is_none_or(|s| track >= s.score.tracks.len()) || track == self.cur.track {
             return;
         }
+        let old = self.cur.track;
         self.cur.track = track;
+        if let Some(song) = &self.cur.song {
+            let stems = sound::song_stems(song).0;
+            self.cur.sound.track_changed(&stems, old, track);
+        }
         self.reset_view();
         self.prepare_track();
+        self.sound_changed();
         self.save_session();
         self.update_tone();
     }
@@ -786,13 +808,14 @@ impl App {
         self.apply_mutes();
     }
 
-    // vocal tracks come as sax or clarinet melodies; they stay muted, as in the web version. The listening play
-    // leaves the shown track to the player.
+    // the tracks taken out of the sound (vocal tracks among them at first: they come as sax or clarinet melodies) and
+    // the ones the mixer silences. The listening play leaves the shown track to the player.
     fn apply_mutes(&self) {
         let (Some(song), Some(p)) = (&self.cur.song, &self.player) else { return };
         for (i, t) in song.score.tracks.iter().enumerate() {
             let mixer = self.dock_state.muted(song.meta.song_id, i, song.score.tracks.len());
-            p.set_muted(t.channel, t.is_vocal || mixer || (self.wait_on && i == self.cur.track));
+            let removed = self.cur.sound.removed_tracks.contains(&i);
+            p.set_muted(t.channel, removed || mixer || (self.wait_on && i == self.cur.track));
         }
     }
 
@@ -805,7 +828,15 @@ impl App {
     fn save_session(&mut self) {
         self.session_saved = Instant::now();
         let tabs: Vec<SavedTab> = (0..self.tabs.len()).map(|i| self.saved_tab(i)).collect();
-        TabsSession { tabs, active: self.active, following: self.following, metronome: self.metronome_on, count_in: Some(self.count_in_on) }.save();
+        TabsSession {
+            tabs,
+            active: self.active,
+            following: self.following,
+            metronome: self.cur.sound.click_over_music,
+            count_in: Some(self.count_in_on),
+            click: self.click,
+        }
+        .save();
         if let (Some(id), Some(song)) = (self.active_song_id(), &self.cur.song)
             && song.meta.song_id == id
         {
@@ -1190,7 +1221,13 @@ impl App {
             self.toggle_listening();
         }
         if pressed(Key::M) {
-            self.set_metronome(!self.metronome_on);
+            self.set_metronome(!self.cur.sound.click_over_music);
+        }
+        if pressed(Key::S) {
+            self.toggle_sound();
+        }
+        if ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::S)) {
+            self.next_source();
         }
         if pressed(Key::C) {
             self.count_in_on = !self.count_in_on;
@@ -1202,6 +1239,7 @@ impl App {
     fn escape(&mut self) {
         if self.count_end.is_some() {
             self.count_end = None;
+        } else if self.close_sound() {
         } else if self.transport.menu_open {
             self.transport.menu_open = false;
         } else if self.search.open {
@@ -1227,6 +1265,7 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_secs(2));
         self.poll_background();
+        self.poll_sound(ctx);
         self.listen();
         self.expire_toasts();
         let playing = self.playing();

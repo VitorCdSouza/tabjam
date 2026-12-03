@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 
 use crate::songsterr::SearchSong;
+use crate::sound::ClickSettings;
 
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -83,6 +84,7 @@ pub struct TabsSession {
     pub following: bool,
     pub metronome: bool,
     pub count_in: Option<bool>,
+    pub click: ClickSettings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
