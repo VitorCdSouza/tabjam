@@ -1,11 +1,13 @@
 //! Asks Claude, through the `claude` CLI in print mode, how to set the Tank-G for a song, and keeps each answer on
 //! disk ($XDG_CACHE_HOME/tabjam/tone) so a song is asked about once per track. `TABJAM_CLAUDE` names the CLI when it
-//! is not on the PATH or in ~/.local/bin.
+//! is not on the PATH or in ~/.local/bin. Tests answer through `ToneAdvisor::answering` instead, so they never run
+//! the CLI.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,8 @@ pub struct ToneRequest {
 }
 
 impl ToneRequest {
+    /// The song and track: a song's tracks sound different, so each gets its own tone, and the volume found for a
+    /// tone is remembered under the same key.
     pub fn key(&self) -> String {
         let track: String = self.track.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         format!("{}-{track}", self.song_id)
@@ -82,18 +86,31 @@ const VERSION: &str = "v4";
 const MODEL: &str = "sonnet";
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Answers in place of the CLI: the structured output for a request, or why there is none.
+pub type Answerer = Arc<dyn Fn(&ToneRequest) -> Result<Value, String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ToneAdvisor {
     cache_dir: PathBuf,
+    answerer: Option<Answerer>,
 }
 
 impl Default for ToneAdvisor {
     fn default() -> Self {
-        ToneAdvisor { cache_dir: crate::state::cache_dir().join("tone") }
+        ToneAdvisor { cache_dir: crate::state::cache_dir().join("tone"), answerer: None }
     }
 }
 
 impl ToneAdvisor {
+    /// An advisor whose answers come from `answer` instead of the `claude` CLI, cached in `cache_dir` as Claude's
+    /// would be.
+    pub fn answering(
+        cache_dir: PathBuf,
+        answer: impl Fn(&ToneRequest) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> ToneAdvisor {
+        ToneAdvisor { cache_dir, answerer: Some(Arc::new(answer)) }
+    }
+
     fn cache_path(&self, r: &ToneRequest) -> PathBuf {
         self.cache_dir.join(format!("{VERSION}-{}.json", r.key()))
     }
@@ -104,7 +121,10 @@ impl ToneAdvisor {
 
     // blocking: run it off the UI thread. `cancelled` is checked while the CLI runs.
     pub fn ask(&self, r: &ToneRequest, cancelled: &dyn Fn() -> bool) -> Result<ToneAdvice, String> {
-        let answer = self.run_claude(&prompt(r), cancelled)?;
+        let answer = match &self.answerer {
+            Some(answer) => answer(r)?,
+            None => self.run_claude(&prompt(r), cancelled)?,
+        };
         let advice = ToneAdvice::parse(&answer).ok_or("a resposta do Claude não cabe nos controles da Tank-G")?;
         crate::state::write_atomic(&self.cache_path(r), answer.to_string().as_bytes()).map_err(|e| e.to_string())?;
         Ok(advice)
@@ -193,6 +213,25 @@ const IRS: [Option<&str>; 8] = [
     Some("Marshall 1960 V30 4x12"),
     Some("Diezel V30 4x12"),
 ];
+
+/// The preamp model `n` (1–9) as the editor's combo names it.
+pub fn amp_name(n: i32) -> String {
+    slot_name(&AMPS, n, "captura")
+}
+
+/// The cabinet IR `n` (1–8) as the editor's combo names it.
+pub fn ir_name(n: i32) -> String {
+    slot_name(&IRS, n, "IR do usuário")
+}
+
+// the model's name before the colon, or what the slot may hold when its sound is not known.
+fn slot_name(slots: &[Option<&str>], n: i32, unknown: &str) -> String {
+    match usize::try_from(n - 1).ok().and_then(|i| slots.get(i)) {
+        Some(Some(name)) => format!("{n} · {}", name.split(':').next().unwrap_or(name)),
+        Some(None) => format!("{n} · {unknown}"),
+        None => n.to_string(),
+    }
+}
 
 // the slots a tone may pick: the ones whose sound is known.
 fn known(slots: &[Option<&str>]) -> Vec<i32> {
