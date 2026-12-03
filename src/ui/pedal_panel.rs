@@ -528,6 +528,35 @@ pub struct PedalPanel {
     reference_saved: Option<Instant>,
 }
 
+/// What the top bar's pedal chip shows (§3): the preset sounding and its state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PedalChip {
+    /// "1A", "9D", or "—" when disconnected.
+    pub preset: String,
+    pub state: ChipState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipState {
+    Saved,
+    /// 9D with "tuning automático": "timbre da aba".
+    Auto,
+    Changed,
+    Bypass,
+    Disconnected,
+}
+
+/// The tone of a song tab, for the indicator before its title (§4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabTone {
+    /// Nothing to show: the tuning is off, the tone is ready, or the track gets none.
+    Idle,
+    /// The AI is making the tone: a spinner.
+    Generating,
+    /// It failed: a "!" whose hover says why and whose click tries again.
+    Failed(String),
+}
+
 impl super::App {
     /// The pedal panel on the right (§7), pushing the middle aside.
     pub(super) fn pedal_side(&mut self, ui: &mut Ui) {
@@ -705,6 +734,22 @@ impl PedalPanel {
 
     /// B: bypass on or off.
     pub fn toggle_bypass(&mut self) {}
+
+    /// The top bar's chip (§3).
+    pub fn chip(&self) -> PedalChip {
+        PedalChip { preset: "—".into(), state: ChipState::Disconnected }
+    }
+
+    /// The indicator of the tab showing song `song_id` (§4.1).
+    pub fn tone_state(&self, _song_id: i64) -> TabTone {
+        TabTone::Idle
+    }
+
+    /// A click on a tab's failed-tone "!": ask again.
+    pub fn retry_tone(&mut self) {}
+
+    /// The toast's "Copiar para editar" (§4.1 step 3): the panel shows the "copy 9D to…" action.
+    pub fn start_copy_tone_slot(&mut self) {}
 
     // ------------------------------------------------------------------ suggested tone
 
