@@ -99,6 +99,10 @@ pub struct Song {
     pub meta: SongMeta,
     pub score: Score,
     pub timeline: Timeline,
+    // songsterr's parts as downloaded, so a capo change can build the score again (song_strip.rs), and the
+    // `TabState::capo` the score was built with.
+    pub parts: Vec<serde_json::Value>,
+    pub built_capo: i32,
 }
 
 struct Loaded {
@@ -126,7 +130,8 @@ pub struct TabState {
     pub speed: u32,
     // the A–B loop, in ms; the player goes back to A when it reaches B.
     pub loop_ab: Option<(f64, f64)>,
-    // the capo's fret (the tab's frets read from it) and the key change in half steps (the playback's pitch).
+    // the capo the frets are read from (0 = as the song is written, -1 = none, n = fret n; see song_strip.rs) and the
+    // key change in half steps (the playback's pitch; the tab stays as written).
     pub capo: i32,
     pub transpose: i32,
     pub highway: Highway,
@@ -653,7 +658,7 @@ impl App {
                 let score = score::build(&loaded, Default::default());
                 let timeline = Timeline::new(&score);
                 let events = timeline::midi(&score, &timeline);
-                Loaded { song: Song { meta: loaded.meta, score, timeline }, events }
+                Loaded { song: Song { meta: loaded.meta, score, timeline, parts: loaded.parts, built_capo: 0 }, events }
             });
             let _ = tx.send((key, result, from, track));
             wake.request_repaint();
@@ -775,7 +780,7 @@ impl App {
     fn apply_mutes(&self) {
         let (Some(song), Some(p)) = (&self.cur.song, &self.player) else { return };
         for (i, t) in song.score.tracks.iter().enumerate() {
-            let mixer = self.dock_state.muted(i, song.score.tracks.len());
+            let mixer = self.dock_state.muted(song.meta.song_id, i, song.score.tracks.len());
             p.set_muted(t.channel, t.is_vocal || mixer || (self.wait_on && i == self.cur.track));
         }
     }
@@ -1198,6 +1203,7 @@ impl eframe::App for App {
             }
         }
         self.loop_tick();
+        self.sync_capo();
         let position = self.position();
         let waited = self.player.as_ref().and_then(|p| p.waiting());
         self.expected = self.moment_at(waited.unwrap_or(position)).map(|m| m.midi.clone()).unwrap_or_default();
