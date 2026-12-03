@@ -35,10 +35,6 @@ pub fn name(slot: usize) -> String {
     format!("{}{}", slot / 4 + 1, ['A', 'B', 'C', 'D'][slot % 4])
 }
 
-pub fn slot(bank: usize, letter: usize) -> usize {
-    (bank - 1) * 4 + letter
-}
-
 /// A control of the block as the editor shows it: `shown` is the stored byte plus `shown_offset`.
 #[derive(Debug, PartialEq)]
 pub struct Control {

@@ -778,59 +778,6 @@ impl PedalPanel {
             Arc::new(|| AlsaRawMidi::find_port().and_then(|p| AlsaRawMidi::open(&p).ok()).map(|m| Box::new(m) as Box<dyn PedalPort>))
         };
         let backup_dir = PedalPanel::data_dir(simulated);
-        // DEMO-HOOK-START (temporary, for snapshots)
-        let demo = std::env::var("TABJAM_DEMO").unwrap_or_default();
-        if simulated && !demo.is_empty() {
-            let has = |w: &str| demo.split(',').any(|d| d == w);
-            let sim = SimulatedTankG::new(None);
-            if has("changed") {
-                sim.0.lock().unwrap().live[6] = 20;
-            }
-            if has("auto") {
-                ToneSlotState { auto: true, ..Default::default() }.save(&backup_dir.join("tone-slot.json"));
-            }
-            let slow = has("gen");
-            let advisor = ToneAdvisor::answering(backup_dir.join("tone-demo"), move |_| {
-                if slow {
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-                Ok(serde_json::json!({
-                    "GATE": {"on": false, "Limiar": 20},
-                    "AMP": {"on": true, "Tipo": 5, "Gain": 64, "Treble": 70, "Middle": 60, "Bass": 55, "Volume": 80},
-                    "MOD": {"on": false, "FX": "Chorus", "Speed": 3},
-                    "DLY": {"on": true, "Mix": 10, "Time": 30},
-                    "REV": {"on": true, "Decay": 5, "Mix": 2},
-                    "CAB": {"on": true, "IR": 7},
-                    "summary": "demo"
-                }))
-            });
-            let off = has("off");
-            let opener: PortOpener = Arc::new(move || (!off).then(|| Box::new(sim.clone()) as Box<dyn PedalPort>));
-            let mut panel = PedalPanel::build(egui, opener, backup_dir, advisor, false, None);
-            panel.connect(true);
-            if has("bypass") {
-                panel.run(|w| w.set_bypass(true));
-            }
-            if has("sel") {
-                panel.view.selected = Some(6);
-            }
-            if has("confirm") {
-                panel.view.selected = Some(6);
-                panel.view.confirm = Some(view::Confirm::SaveTo(0, 6));
-            }
-            if has("copy") {
-                panel.start_copy_tone_slot();
-            }
-            if has("block") {
-                panel.view.block = 1;
-            }
-            if has("restore") {
-                let mut sh = panel.sh();
-                sh.restore = Some(RestoreOffer { name: "tank-g-presets.bin".into(), backup: vec![], slots: vec![1, 4, 9] });
-            }
-            return panel;
-        }
-        // DEMO-HOOK-END
         // the simulator's sound is not the pedal's USB sound: no level matching on it.
         PedalPanel::build(egui, open_port, backup_dir, ToneAdvisor::default(), !simulated, None)
     }
@@ -1085,6 +1032,7 @@ impl PedalPanel {
         let sounding = self.sh().sounding;
         let keep = self.view.selected.filter(|&s| s != TONE_SLOT && Some(s) != sounding);
         self.view.selected = Some(keep.unwrap_or(TONE_SLOT - 1));
+        self.view.picked = true;
         self.view.confirm = None;
         self.view.copy_focus = true;
     }

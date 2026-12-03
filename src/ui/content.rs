@@ -18,9 +18,6 @@ const TOAST_W: f32 = 400.0;
 const RECENT_W: f32 = 520.0;
 const RECENT_H: f32 = 56.0;
 
-#[derive(Default)]
-pub struct ContentState {}
-
 impl App {
     pub(super) fn content(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
@@ -342,7 +339,6 @@ impl App {
                         p.start_copy_tone_slot();
                     }
                 }
-                ToastAction::OpenPedal => self.show_pedal(true),
             }
         }
     }

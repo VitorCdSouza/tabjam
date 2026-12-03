@@ -36,7 +36,7 @@ use crate::audio::sdl;
 use crate::music::{format_time, note_name};
 use crate::pedal::tone::ToneRequest;
 use crate::score::{self, Score};
-use crate::songsterr::{self, Client, SearchDifficulty, SearchSong, SongMeta};
+use crate::songsterr::{self, Client, SearchSong, SongMeta};
 use crate::state::{History, SavedTab, Session, SongTracks, TabsSession, Zoom};
 use crate::theme::{color, size};
 use crate::timeline::{self, MidiEvent, Timeline};
@@ -175,8 +175,6 @@ pub enum ToastAction {
     CopyToneSlot,
     /// Asks the network again: the search or the song that failed.
     Retry,
-    /// Opens the pedal panel.
-    OpenPedal,
 }
 
 pub struct Toast {
@@ -223,7 +221,6 @@ pub struct App {
     search: top_bar::SearchState,
     transport: transport::TransportState,
     strip: song_strip::StripState,
-    content: content::ContentState,
     dock_state: dock::DockState,
 
     load_rx: (Sender<(u64, Result<Loaded, String>, Option<SearchSong>, Option<usize>)>, Receiver<(u64, Result<Loaded, String>, Option<SearchSong>, Option<usize>)>),
@@ -249,7 +246,6 @@ pub struct App {
     snapshot: Option<(String, Instant, u32, Arc<std::sync::atomic::AtomicU32>)>,
     play_when_ready: bool,
     zoom: f32,
-    started: Instant,
     last_system: Option<usize>,
     scroll_to: Option<f32>,
     scroll_anim: Option<(f32, f32, Instant)>,
@@ -296,7 +292,6 @@ impl App {
             search: top_bar::SearchState::default(),
             transport: transport::TransportState::default(),
             strip: song_strip::StripState::default(),
-            content: content::ContentState::default(),
             dock_state: dock::DockState::default(),
             load_rx: channel(),
             toasts: vec![],
@@ -317,7 +312,6 @@ impl App {
             history: History::load(),
             snapshot,
             play_when_ready: args.iter().any(|a| a == "--play"),
-            started: Instant::now(),
             last_system: None,
             scroll_to: None,
             scroll_anim: None,
@@ -399,10 +393,6 @@ impl App {
 
     pub fn active_song_id(&self) -> Option<i64> {
         self.tabs.get(self.active).map(|t| t.song_id)
-    }
-
-    pub fn song(&self) -> Option<&Song> {
-        self.cur.song.as_ref()
     }
 
     fn new_key(&mut self) -> u64 {
@@ -1296,7 +1286,7 @@ impl App {
     // panel, `LINE_FAINT` under the song strip.
     fn separators(&self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("separators")));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("separators")));
         let top = if self.focus { screen.top() } else { screen.top() + size::TOP_BAR_H };
         if !self.focus {
             p.hline(screen.x_range(), top - 0.5, egui::Stroke::new(1.0, color::LINE));
@@ -1331,7 +1321,7 @@ impl App {
             ctx.request_screenshot(move |image| {
                 let file = format!("{stem}-{n}.png");
                 let bytes: Vec<u8> = image.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
-                if let Some(img) = image::RgbaImage::from_raw(image.size()[0] as u32, image.size()[1] as u32, bytes) {
+                if let Some(img) = image::RgbaImage::from_raw(image.resolution()[0] as u32, image.resolution()[1] as u32, bytes) {
                     let _ = img.save(&file);
                 }
                 saved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

@@ -27,13 +27,22 @@ const OFF_TEXT: &str =
     "Ligue a Tank-G no USB. O TabJam conecta sozinho quando ela aparecer; a tablatura e o playback continuam funcionando.";
 
 /// What only the panel's drawing keeps: the preset picked in the grid, the confirmation shown, the effect open.
-#[derive(Default)]
 pub struct ViewState {
     pub selected: Option<usize>,
     pub confirm: Option<Confirm>,
     pub block: usize,
     pub copy_focus: bool,
     pub restore_shown: bool,
+    // a cell was clicked since the sounding preset last changed: the selection stays where the user put it.
+    pub picked: bool,
+    pub last_sounding: Option<usize>,
+}
+
+impl Default for ViewState {
+    // the editor opens on AMP, the block a tone mostly lives in.
+    fn default() -> Self {
+        ViewState { selected: None, confirm: None, block: 1, copy_focus: false, restore_shown: false, picked: false, last_sounding: None }
+    }
 }
 
 /// An inline confirmation (§7.1), in place of the action it confirms.
@@ -110,7 +119,13 @@ impl PedalPanel {
             Some(Confirm::Copy(_)) if s.sounding != Some(TONE_SLOT) => self.view.confirm = None,
             _ => {}
         }
-        if self.view.selected.is_none() {
+        // the selection follows the preset sounding until a cell is clicked, and again once the pedal moves on its
+        // own (footswitch, a load): an old pick never stays as the silent target of "Salvar em…" or "Copiar 9D para…".
+        if s.sounding != self.view.last_sounding {
+            self.view.last_sounding = s.sounding;
+            self.view.picked = false;
+        }
+        if !self.view.picked || self.view.selected.is_none() {
             self.view.selected = s.sounding;
         }
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), size::PEDAL_HEADER_H));
@@ -304,6 +319,7 @@ impl PedalPanel {
                 self.choose(slot);
             } else if response.clicked() {
                 self.view.selected = Some(slot);
+                self.view.picked = true;
                 self.view.confirm = None;
             }
             let hover = if slot == TONE_SLOT {

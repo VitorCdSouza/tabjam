@@ -4,7 +4,7 @@
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2, pos2, vec2,
+    pos2, vec2,
 };
 
 use crate::theme::{color::*, font, radius, size, text};
@@ -326,12 +326,6 @@ pub mod icon {
     pub fn chevron_up(p: &Painter, r: Rect, c: Color32) {
         poly(p, r, &[(7.0, 14.0), (12.0, 9.0), (17.0, 14.0)], c);
     }
-    pub fn chevron_left(p: &Painter, r: Rect, c: Color32) {
-        poly(p, r, &[(14.0, 7.0), (9.0, 12.0), (14.0, 17.0)], c);
-    }
-    pub fn chevron_right(p: &Painter, r: Rect, c: Color32) {
-        poly(p, r, &[(10.0, 7.0), (15.0, 12.0), (10.0, 17.0)], c);
-    }
     /// The play triangle, filled.
     pub fn play(p: &Painter, r: Rect, c: Color32) {
         let pts = vec![at(r, 8.0, 5.0), at(r, 19.5, 12.0), at(r, 8.0, 19.0)];
@@ -458,9 +452,5 @@ pub mod icon {
             poly(p, r, &[(x, 6.0), (x, 18.0)], c);
         }
         p.circle_filled(at(r, 11.0, 12.0), 1.8 * k(r), c);
-    }
-    /// A tab sheet in a circle's middle (the empty state).
-    pub fn tab_sheet(p: &Painter, r: Rect, c: Color32) {
-        tab_view(p, r, c);
     }
 }

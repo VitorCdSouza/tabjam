@@ -104,6 +104,7 @@ impl Default for ToneAdvisor {
 impl ToneAdvisor {
     /// An advisor whose answers come from `answer` instead of the `claude` CLI, cached in `cache_dir` as Claude's
     /// would be.
+    #[cfg(test)]
     pub fn answering(
         cache_dir: PathBuf,
         answer: impl Fn(&ToneRequest) -> Result<Value, String> + Send + Sync + 'static,

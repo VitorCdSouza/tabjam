@@ -15,6 +15,9 @@
 //! `OFL-Barlow.txt` e `OFL-JetBrainsMono.txt`). Este arquivo deve ficar em
 //! `src/theme.rs`; se mudar de lugar, ajuste os caminhos do `include_bytes!`.
 
+// the full token set of the handoff, kept whole even where no screen uses a token yet.
+#![allow(dead_code)]
+
 use std::sync::Arc;
 
 use egui::{
