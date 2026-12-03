@@ -55,15 +55,30 @@ first (`~/.local/share/tabjam/tank-g/auto-hwtest-*.bin`), then loads 1A.
 Needs `SDL3`, `pipewire` and `alsa-lib` from the system (`libSDL3.so.0`,
 `libasound.so.2`), loaded at run time, so building needs no headers.
 
-The "Original" sound source (the song's own recording, from a file of the
-user's; TabJam never downloads audio) reads the file with `ffmpeg` and
+The "Original" sound source (the song's own recording: a file of the user's,
+or the audio of a YouTube video picked from a search for the song, downloaded
+with `yt-dlp` into `~/.cache/tabjam/youtube/<id>.<ext>`) reads the file with
+`ffmpeg` and
 separates its instruments with Demucs (`htdemucs_6s`: guitar, bass, drums,
 vocals, piano, other). `tools/install-demucs.sh` puts Demucs and a CPU build of
 PyTorch in `~/.local/share/tabjam/demucs` (about 1 GB), where TabJam looks for
 it (`TABJAM_PYTHON` names another Python). The separation runs
 `tools/separate.py`, built into the binary, takes about 0.7 s per second of
 music on this machine's 28 threads, and is kept in `~/.cache/tabjam/stems/` by
-the file's SHA-256. Without Demucs the recording plays whole.
+the file's SHA-256. Without Demucs the recording plays whole. The same script
+installs `yt-dlp` in that environment (`TABJAM_YTDLP` names another one; the
+PATH's is the last resort); YouTube's player is read with `node` when it is on
+the PATH.
+
+The recording is synced with the tab on its own the first time a file is read
+(`src/audio/align.rs`): its chromagram, ten times a second, is aligned with the
+pitch classes the tab sounds by dynamic time warping, trusted only where it
+tells lags apart (a riff whose chords sound alike at any lag takes the lag of
+the trusted stretches around it), then every half second is placed to the
+hundredth on the recording's onsets. The result is a map from tab time to
+recording time (`syncMap` in `sound.json`), which the player follows through
+the WSOLA stretch, so a band that speeds up and slows down stays under the
+cursor; the sync stepper nudges the whole map.
 
 ## Layout
 
@@ -147,15 +162,16 @@ tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
 ## Status (2026-12-03)
 
 The sound source (`docs/ui-handoff-som.md`) is in: the "Som" button and its
-popover (S, Shift+S), with the tab's MIDI, the user's recording (whole at
-once, then separated; slowed down at the same pitch by WSOLA; a fixed sync
-offset), or the click alone on the tab's tempo map, with accent and eighth
+popover (S, Shift+S), with the tab's MIDI, the song's recording (a file of the
+user's or a YouTube video's audio; whole at once, then separated; slowed down at
+the same pitch by WSOLA; synced on its own along the whole song), or the click
+alone on the tab's tempo map, with accent and eighth
 subdivision; the part of the track picked to play taken out of the sound, the
 music and click volumes, all kept per song in `sound.json`. Checked with unit
 tests and `--snapshot`, and the separation end to end on a synthetic file;
-the sound itself is still to be heard. Open from the handoff (§9): a recording
-whose tempo drifts from the tab's needs beat tracking and alignment (DTW), not
-just the fixed offset.
+the sound itself is still to be heard. The automatic sync was checked on Can't
+Stop against its remastered recording on YouTube: the tab starts 1.24 s in, and
+the lag drifts between 1.2 and 2.1 s over the song; by ear, not yet.
 
 The redesign (`docs/ui-handoff.md`) is in: song tabs that all come back on the
 next start, each with its place, speed, loop, capo and key; the A–B loop and

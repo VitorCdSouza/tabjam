@@ -128,9 +128,16 @@ pub fn code_label(code: &str) -> Option<String> {
 #[serde(rename_all = "camelCase", default)]
 pub struct SoundSettings {
     pub source: SoundSource,
-    /// The user's file for the Original source.
+    /// The user's file for the Original source, or the audio downloaded from YouTube.
     pub audio_file: Option<PathBuf>,
-    /// How much later the recording sounds than the tab, in ms (steps of 10).
+    /// The YouTube video `audio_file` came from, as (id, title).
+    pub video: Option<(String, String)>,
+    /// The file the sync was last found for on its own (`crate::audio::align`); another file finds it again.
+    pub sync_found_for: Option<PathBuf>,
+    /// Where each moment of the tab falls in the recording, as found on its own: (tab ms, recording ms) every half
+    /// second. Empty when not found; then the recording plays at the tab's time.
+    pub sync_map: Vec<(i32, i32)>,
+    /// How much later the recording sounds than the tab (or than `sync_map`), in ms (steps of 10).
     pub sync_offset_ms: i32,
     /// The parts taken out of the recording.
     pub removed_stems: BTreeSet<Stem>,
@@ -155,6 +162,9 @@ impl Default for SoundSettings {
         SoundSettings {
             source: SoundSource::Midi,
             audio_file: None,
+            video: None,
+            sync_found_for: None,
+            sync_map: Vec::new(),
             sync_offset_ms: 0,
             removed_stems: BTreeSet::new(),
             removed_tracks: BTreeSet::new(),

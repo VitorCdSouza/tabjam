@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs the instrument separator the "Original" sound source uses: Demucs
+# Installs what the "Original" sound source uses: yt-dlp, which downloads the
+# song's audio from YouTube, and the instrument separator, Demucs
 # (htdemucs_6s, six parts: drums, bass, other, vocals, guitar, piano) with a
 # CPU build of PyTorch, in a virtual environment of its own under
 # ~/.local/share/tabjam/demucs, where TabJam looks for it. Run it again to
@@ -21,6 +22,7 @@ pip=("$venv/bin/python" -m pip install --quiet --upgrade)
 "${pip[@]}" torch --index-url https://download.pytorch.org/whl/cpu
 "${pip[@]}" numpy einops julius pyyaml tqdm dora-search
 "${pip[@]}" --no-deps demucs openunmix
+"${pip[@]}" yt-dlp
 
 # the model's weights come down on the first separation; fetching them here
 # makes that one as quick as the rest.

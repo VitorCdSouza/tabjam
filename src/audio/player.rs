@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
+use super::align::Warp;
 use super::recording::{HOP, Recording, Stretch};
 use super::sdl::{RATE, Stream};
 use crate::score::{QUARTER_TICKS, Score};
@@ -68,12 +69,14 @@ pub struct Sound {
     pub music: f32,
     pub click: f32,
     pub clicking: bool,
+    /// The recording's moment for each of the tab's (`super::align`), and a nudge on top: how much later it sounds.
+    pub warp: Option<Arc<Warp>>,
     pub offset_ms: f64,
 }
 
 impl Default for Sound {
     fn default() -> Self {
-        Sound { source: SoundSource::Midi, removed_stems: vec![], music: 1.0, click: 0.6, clicking: false, offset_ms: 0.0 }
+        Sound { source: SoundSource::Midi, removed_stems: vec![], music: 1.0, click: 0.6, clicking: false, warp: None, offset_ms: 0.0 }
     }
 }
 
@@ -140,13 +143,9 @@ impl State {
         };
     }
 
-    // the recording's frame under song sample `at`: the recording sounds `offset_ms` later than the tab.
+    // the recording's frame under song sample `at`: through the sync's map, then `offset_ms` later.
     fn rec_frame(&self, at: f64) -> f64 {
-        at - Self::sample_of_signed(self.sound.offset_ms)
-    }
-
-    fn sample_of_signed(ms: f64) -> f64 {
-        ms * RATE as f64 / 1000.0
+        rec_frame(self.sound.warp.as_deref(), self.sound.offset_ms, at)
     }
 
     // the recording's frames for the next `n` output samples, into `self.rec`: straight at full speed, stretched
@@ -160,7 +159,7 @@ impl State {
             return;
         }
         let start = self.rec_frame(self.at);
-        if (self.speed - 1.0).abs() < 1e-6 {
+        if (self.speed - 1.0).abs() < 1e-6 && self.sound.warp.is_none() {
             let first = start.round() as i64;
             for (i, f) in self.rec.iter_mut().enumerate() {
                 *f = rec.frame(first + i as i64, &self.gains);
@@ -169,12 +168,13 @@ impl State {
             return;
         }
         // the stretch runs up to a hop ahead of the position; further off, it starts again where the song is.
-        if self.stretch_stale || (self.stretch.position() - start).abs() > 3.0 * HOP as f64 {
-            self.stretch.reset(start);
+        if self.stretch_stale || (self.stretch.position() - self.at).abs() > 3.0 * HOP as f64 {
+            self.stretch.reset(self.at);
             self.stretch_stale = false;
         }
         let mut buf = std::mem::take(&mut self.rec);
-        self.stretch.render(&rec, &self.gains, self.speed, &mut buf);
+        let (warp, offset) = (self.sound.warp.clone(), self.sound.offset_ms);
+        self.stretch.render(&rec, &self.gains, self.speed, &|at| rec_frame(warp.as_deref(), offset, at), &mut buf);
         self.rec = buf;
     }
 
@@ -523,7 +523,7 @@ impl Player {
         if s.sound == sound {
             return;
         }
-        let offset_moved = s.sound.offset_ms != sound.offset_ms;
+        let offset_moved = s.sound.offset_ms != sound.offset_ms || s.sound.warp != sound.warp;
         s.sound = sound;
         if offset_moved {
             s.stretch_stale = true;
@@ -580,6 +580,13 @@ impl Player {
             s.playing = true;
         }
     }
+}
+
+// the recording's frame for song sample `at`: the sync's map, then `offset_ms` later.
+fn rec_frame(warp: Option<&Warp>, offset_ms: f64, at: f64) -> f64 {
+    let ms = at * 1000.0 / RATE as f64;
+    let rec_ms = warp.map(|w| w.rec_ms(ms)).unwrap_or(ms) - offset_ms;
+    rec_ms * RATE as f64 / 1000.0
 }
 
 // sample `n` of the metronome's click.

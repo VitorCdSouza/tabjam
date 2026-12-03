@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align2, CursorIcon, Id, Order, Painter, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -15,6 +16,8 @@ use super::widgets::{self, icon};
 use super::{App, COUNT_IN_SECONDS, Song};
 use crate::audio::player::{Click, Sound, metronome_clicks};
 use crate::audio::recording::{self, Load, Progress};
+use crate::audio::youtube::{self, Download, Search, Video};
+use crate::audio::align::{self, Warp};
 use crate::sound::{ClickSubdivision, SoundSource, Stem, code_label};
 use crate::theme::{color::*, font, radius, size, text};
 
@@ -23,6 +26,10 @@ const SWITCH: [f32; 2] = [44.0, 26.0];
 // the sync's step, and the step with Shift held.
 const SYNC_STEP: i32 = 10;
 const SYNC_BIG_STEP: i32 = 100;
+// how far the sync goes either way: two minutes.
+const SYNC_RANGE: i32 = 120_000;
+// how much of the tab the sync has to have placed by its harmony (0 to 1) to be taken as sure.
+const SURE: f32 = 0.4;
 
 /// The popover's state, the file chooser, and the front tab's recording.
 #[derive(Default)]
@@ -38,6 +45,15 @@ pub struct SoundUi {
     // the count-in under way, and how many of its clicks have sounded.
     counting: bool,
     count_clicks: u32,
+    // the recording being picked again ("Trocar"), the YouTube search (its words, as asked, and its state) and the
+    // download under way, for the tab it was started in.
+    choosing: bool,
+    query: String,
+    search: Option<(String, Arc<Mutex<Search>>)>,
+    download: Option<(u64, Video, Arc<Mutex<Download>>)>,
+    download_error: Option<String>,
+    // the sync being found for a file, and its answer: the map and how much of the tab it placed for sure.
+    align: Option<(PathBuf, Receiver<Found>)>,
 }
 
 /// Each track's part of the recording, its name in the popover's list, and whether it is a vocal track.
@@ -64,6 +80,9 @@ fn source_icon(source: SoundSource) -> widgets::Icon {
     }
 }
 
+// the sync's answer: the map from tab to recording, and how much of the tab it placed for sure.
+type Found = Option<(Warp, f32)>;
+
 impl App {
     // ------------------------------------------------------------------ to the player
 
@@ -78,6 +97,7 @@ impl App {
                 music: s.music_volume,
                 click: s.click_gain(),
                 clicking: s.clicking(),
+                warp: (!s.sync_map.is_empty()).then(|| Arc::new(Warp::new(s.sync_map.iter().map(|&(t, r)| (t as f64, r as f64)).collect()))),
                 offset_ms: s.sync_offset_ms as f64,
             });
         }
@@ -147,10 +167,12 @@ impl App {
             if version != self.sound_ui.given {
                 self.sound_ui.given = version;
                 if let Some(p) = &self.player {
-                    p.set_recording(rec);
+                    p.set_recording(rec.clone());
                 }
             }
+            self.find_sync(rec);
         }
+        self.poll_youtube();
 
         // the count-in clicks once a second when the click is on, the first one accented.
         let counting = self.count_end.is_some();
@@ -172,6 +194,96 @@ impl App {
                 self.sound_ui.count_clicks += 1;
             }
         }
+    }
+
+    // the sync of a file read for the first time is found on a thread: where each moment of the tab falls in it.
+    fn find_sync(&mut self, rec: Option<Arc<recording::Recording>>) {
+        if let Some((path, rx)) = &self.sound_ui.align
+            && let Ok(answer) = rx.try_recv()
+        {
+            let path = path.clone();
+            self.sound_ui.align = None;
+            if self.cur.sound.audio_file.as_ref() == Some(&path) {
+                self.cur.sound.sync_found_for = Some(path);
+                if let Some((warp, sure)) = answer {
+                    self.cur.sound.sync_map = warp.points().iter().map(|&(t, r)| (t.round() as i32, r.round() as i32)).collect();
+                    self.cur.sound.sync_offset_ms = 0;
+                    let when = format!("{:.2} s", warp.start() / 1000.0).replace('.', ",");
+                    let pace = (warp.pace() - 1.0) * 100.0;
+                    let pace = if pace.abs() < 0.3 {
+                        "no andamento da tab".to_owned()
+                    } else {
+                        format!("{:.1}% mais {}", pace.abs(), if pace > 0.0 { "lenta" } else { "rápida" }).replace('.', ",")
+                    };
+                    if sure >= SURE {
+                        self.toast(super::ToastKind::Success, "Gravação sincronizada com a tab", format!("a tab começa em {when}; a gravação vai {pace}"));
+                    } else {
+                        self.toast(super::ToastKind::Warn, "Sincronia incerta", format!("a tab parece começar em {when}; ajuste em Som se precisar"));
+                    }
+                }
+                self.sound_changed();
+            }
+        }
+        let Some(rec) = rec else { return };
+        let Some(path) = self.cur.sound.audio_file.clone() else { return };
+        if self.cur.sound.sync_found_for.as_ref() == Some(&path) || self.sound_ui.align.as_ref().is_some_and(|a| a.0 == path) {
+            return;
+        }
+        let events = self.cur.events.clone();
+        if events.is_empty() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.egui.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(align::align(&rec, &events));
+            ctx.request_repaint();
+        });
+        self.sound_ui.align = Some((path, rx));
+    }
+
+    // the search's answer shows by itself; a finished download becomes the tab's recording.
+    fn poll_youtube(&mut self) {
+        let Some((key, video, state)) = &self.sound_ui.download else { return };
+        let done = state.lock().unwrap().clone();
+        match done {
+            Download::Running(_) => {}
+            Download::Done(path) => {
+                let (key, video) = (*key, video.clone());
+                self.sound_ui.download = None;
+                if self.tabs.get(self.active).is_some_and(|t| t.key == key) {
+                    self.sound_ui.choosing = false;
+                    self.cur.sound.video = Some((video.id, video.title));
+                    self.set_audio_file(path);
+                }
+            }
+            Download::Failed(why) => {
+                self.sound_ui.download = None;
+                self.sound_ui.download_error = Some(why);
+            }
+        }
+    }
+
+    // the words the search starts with: the song's artist and title.
+    fn default_query(&self) -> String {
+        self.cur.song.as_ref().map(|s| format!("{} {}", s.score.artist, s.score.title)).unwrap_or_default()
+    }
+
+    fn start_search(&mut self, query: String) {
+        if query.trim().is_empty() {
+            return;
+        }
+        let ctx = self.egui.clone();
+        let state = youtube::search(query.clone(), move || ctx.request_repaint());
+        self.sound_ui.search = Some((query, state));
+    }
+
+    fn start_download(&mut self, video: Video) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let ctx = self.egui.clone();
+        let state = youtube::download(video.id.clone(), move || ctx.request_repaint());
+        self.sound_ui.download_error = None;
+        self.sound_ui.download = Some((tab.key, video, state));
     }
 
     // ------------------------------------------------------------------ actions
@@ -201,6 +313,15 @@ impl App {
     }
 
     fn set_audio_file(&mut self, path: PathBuf) {
+        // a file of the user's is no video.
+        if !path.starts_with(crate::state::cache_dir().join("youtube")) {
+            self.cur.sound.video = None;
+        }
+        self.sound_ui.choosing = false;
+        if self.cur.sound.audio_file.as_ref() != Some(&path) {
+            self.cur.sound.sync_map.clear();
+            self.cur.sound.sync_offset_ms = 0;
+        }
         self.cur.sound.audio_file = Some(path);
         self.cur.sound.source = SoundSource::Original;
         self.sound_changed();
@@ -389,9 +510,22 @@ impl App {
 
     // §3.2: the recording — no file yet, being read or separated, or ready.
     fn original_section(&mut self, ui: &mut Ui) {
-        let Some(path) = self.cur.sound.audio_file.clone() else {
-            self.no_file_card(ui);
+        let downloading = self.sound_ui.download.as_ref().filter(|d| self.tabs.get(self.active).is_some_and(|t| t.key == d.0));
+        if let Some((_, video, state)) = downloading {
+            let percent = match *state.lock().unwrap() {
+                Download::Running(p) => p,
+                _ => 100,
+            };
+            let note = format!("{} · depois os instrumentos são separados.", video.title);
+            busy_card(ui, "Baixando do YouTube…", Some(percent), &note);
             return;
+        }
+        let path = match self.cur.sound.audio_file.clone() {
+            Some(p) if !self.sound_ui.choosing => p,
+            _ => {
+                self.chooser(ui);
+                return;
+            }
         };
         let progress = self.sound_ui.load.as_ref().map(|l| l.progress()).unwrap_or(Progress::Reading);
         self.file_row(ui, &path);
@@ -454,26 +588,66 @@ impl App {
         song_stems(song).0.get(self.cur.track).copied()
     }
 
-    fn no_file_card(&mut self, ui: &mut Ui) {
+    // the recording picked from YouTube, or a file of the user's.
+    fn chooser(&mut self, ui: &mut Ui) {
+        if self.sound_ui.query.is_empty() || self.sound_ui.search.is_none() {
+            let q = self.default_query();
+            if self.sound_ui.search.as_ref().is_none_or(|s| s.0 != q) {
+                self.sound_ui.query = q.clone();
+                self.start_search(q);
+            }
+        }
+        overline_row(ui, "Do YouTube", Some("o áudio do vídeo"));
+        ui.add_space(8.0);
         let w = ui.available_width();
-        let inner = egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 20)).show(ui, |ui| {
-            ui.set_width(w - 40.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Escolha o áudio desta música").font(font::ui_semibold(17.0)).color(TEXT_1));
-                ui.add_space(6.0);
-                // every line centred, as the card's title is.
-                let note = "O TabJam não baixa músicas: use um arquivo seu (mp3, flac, wav, ogg). Arrastar para a janela também funciona.";
-                let mut job = egui::text::LayoutJob::simple(note.to_owned(), text::label(), TEXT_2, w - 40.0);
-                job.halign = egui::Align::Center;
-                ui.label(job);
-                ui.add_space(14.0);
-                let picking = self.sound_ui.pick.is_some();
-                if widgets::primary_button(ui, "Escolher arquivo…", !picking).clicked() {
-                    self.choose_audio_file();
+        let (row, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+        let button_w = 80.0;
+        let field = Rect::from_min_max(row.min, pos2(row.right() - button_w - 8.0, row.bottom()));
+        let edit = ui.put(
+            field,
+            egui::TextEdit::singleline(&mut self.sound_ui.query).font(text::body()).hint_text("artista e música").margin(vec2(10.0, 9.0)),
+        );
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let go = ui.put(Rect::from_min_max(pos2(field.right() + 8.0, row.top()), row.max), |ui: &mut Ui| widgets::secondary_button_wide(ui, "Buscar", button_w, 40.0, true));
+        if enter || go.clicked() {
+            let q = self.sound_ui.query.clone();
+            self.start_search(q);
+        }
+        ui.add_space(8.0);
+        if let Some(why) = self.sound_ui.download_error.clone() {
+            notice_card(ui, "Não deu para baixar", &format!("{why}\nSe o YouTube mudou, rodar tools/install-demucs.sh de novo atualiza o yt-dlp."), None);
+            ui.add_space(8.0);
+        }
+        let tab_s = self.cur.song.as_ref().map(|s| s.timeline.end_ms / 1000.0);
+        let state = self.sound_ui.search.as_ref().map(|s| s.1.lock().unwrap().clone());
+        match state {
+            Some(Search::Running) | None => busy_card(ui, "Buscando no YouTube…", None, ""),
+            Some(Search::Failed(why)) => {
+                notice_card(ui, "A busca falhou", &why, None);
+            }
+            Some(Search::Done(videos)) if videos.is_empty() => {
+                notice_card(ui, "Nada encontrado", "Tente outras palavras.", None);
+            }
+            Some(Search::Done(videos)) => {
+                let cached: Vec<bool> = videos.iter().map(|v| youtube::cached(&v.id).is_some()).collect();
+                if let Some(i) = video_list(ui, &videos, &cached, tab_s) {
+                    self.start_download(videos[i].clone());
                 }
-            });
+            }
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            let picking = self.sound_ui.pick.is_some();
+            if widgets::secondary_button(ui, "Usar um arquivo meu…", 40.0, !picking).clicked() {
+                self.choose_audio_file();
+            }
+            if self.sound_ui.choosing && self.cur.sound.audio_file.is_some() && widgets::secondary_button(ui, "Cancelar", 40.0, true).clicked() {
+                self.sound_ui.choosing = false;
+            }
         });
-        widgets::dashed_rect(ui.painter(), inner.response.rect.shrink(1.0), radius::LG as f32, Stroke::new(2.0, LINE_STRONG));
+        ui.add_space(6.0);
+        wrapped(ui, "Arrastar um arquivo de áudio para a janela também funciona.", text::caption(), TEXT_3);
     }
 
     // the file's name and "Trocar".
@@ -485,13 +659,15 @@ impl App {
         let label = "Trocar";
         let bw = widgets::text_width(&p, label, &text::control()) + 32.0;
         let button = Rect::from_min_size(pos2(row.right() - 4.0 - bw, row.top() + 4.0), vec2(bw, 32.0));
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = widgets::elide(&p, &name, &font::mono(13.0), button.left() - row.left() - 24.0);
-        p.text(pos2(row.left() + 12.0, row.center().y), Align2::LEFT_CENTER, name, font::mono(13.0), TEXT_2);
-        let picking = self.sound_ui.pick.is_some();
-        let r = ui.put(button, |ui: &mut Ui| widgets::secondary_button(ui, label, 32.0, !picking));
+        let (name, f) = match &self.cur.sound.video {
+            Some((_, title)) => (format!("YouTube · {title}"), font::ui(14.0)),
+            None => (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), font::mono(13.0)),
+        };
+        let name = widgets::elide(&p, &name, &f, button.left() - row.left() - 24.0);
+        p.text(pos2(row.left() + 12.0, row.center().y), Align2::LEFT_CENTER, name, f, TEXT_2);
+        let r = ui.put(button, |ui: &mut Ui| widgets::secondary_button(ui, label, 32.0, true));
         if r.on_hover_text(path.display().to_string()).clicked() {
-            self.choose_audio_file();
+            self.sound_ui.choosing = true;
         }
     }
 
@@ -568,17 +744,18 @@ impl App {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         let p = ui.painter().clone();
         p.text(pos2(row.left(), row.center().y - 9.0), Align2::LEFT_CENTER, "Sincronia com a tab", font::ui(15.0), TEXT_1);
-        p.text(pos2(row.left(), row.center().y + 11.0), Align2::LEFT_CENTER, "atraso da gravação · Shift: 100 ms", text::caption(), TEXT_3);
+        let what = if self.cur.sound.sync_map.is_empty() { "atraso da gravação" } else { "acerto sobre a sincronia achada" };
+        p.text(pos2(row.left(), row.center().y + 11.0), Align2::LEFT_CENTER, format!("{what} · Shift: 100 ms"), text::caption(), TEXT_3);
         let plus = Rect::from_min_size(pos2(row.right() - 40.0, row.top() + 2.0), vec2(40.0, 40.0));
         let value = Rect::from_min_size(pos2(plus.left() - 4.0 - 88.0, row.top() + 2.0), vec2(88.0, 40.0));
         let minus = Rect::from_min_size(pos2(value.left() - 4.0 - 40.0, row.top() + 2.0), vec2(40.0, 40.0));
         let step = if ui.input(|i| i.modifiers.shift) { SYNC_BIG_STEP } else { SYNC_STEP };
         let ms = self.cur.sound.sync_offset_ms;
         if small_step(ui, minus, "sync-", icon::minus).on_hover_text("Gravação mais cedo").clicked() {
-            self.cur.sound.sync_offset_ms = (ms - step).max(-30_000);
+            self.cur.sound.sync_offset_ms = (ms - step).max(-SYNC_RANGE);
         }
         if small_step(ui, plus, "sync+", icon::plus).on_hover_text("Gravação mais tarde").clicked() {
-            self.cur.sound.sync_offset_ms = (ms + step).min(30_000);
+            self.cur.sound.sync_offset_ms = (ms + step).min(SYNC_RANGE);
         }
         p.rect(value, radius::MD, BG_0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let shown = if ms > 0 { format!("+{ms} ms") } else { format!("{ms} ms") };
@@ -586,6 +763,12 @@ impl App {
         let r = ui.interact(value, Id::unique("sync-value"), Sense::click());
         if r.on_hover_text("Duplo clique volta a 0").double_clicked() {
             self.cur.sound.sync_offset_ms = 0;
+        }
+        ui.add_space(8.0);
+        let finding = self.sound_ui.align.is_some();
+        let label = if finding { "Procurando onde a tab começa…" } else { "Sincronizar sozinho de novo" };
+        if widgets::secondary_button(ui, label, 36.0, !finding).on_hover_text("Acha onde cada trecho da tab cai na gravação, seguindo o andamento dela").clicked() {
+            self.cur.sound.sync_found_for = None;
         }
     }
 }
@@ -803,5 +986,46 @@ fn notice_card(ui: &mut Ui, title: &str, detail: &str, action: Option<&str>) -> 
             clicked = widgets::secondary_button(ui, a, 36.0, true).clicked();
         }
     });
+    clicked
+}
+
+// the search's videos: title, channel and length, the length in the accent when it is the tab's (within 8 s);
+// gives back the row clicked.
+fn video_list(ui: &mut Ui, videos: &[Video], cached: &[bool], tab_s: Option<f64>) -> Option<usize> {
+    let w = ui.available_width();
+    let row_h = 52.0;
+    let h = videos.len() as f32 * row_h + videos.len().saturating_sub(1) as f32 + 4.0;
+    let (card, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(card, radius::LG, BG_2);
+    let mut clicked = None;
+    for (i, v) in videos.iter().enumerate() {
+        let top = card.top() + 2.0 + i as f32 * (row_h + 1.0);
+        let row = Rect::from_min_max(pos2(card.left(), top), pos2(card.right(), top + row_h));
+        if i > 0 {
+            p.hline(card.left() + 12.0..=card.right() - 12.0, top - 0.5, Stroke::new(1.0, BG_3));
+        }
+        let r = ui.interact(row, Id::unique(("yt-video", &v.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if r.hovered() {
+            p.rect_filled(row.shrink2(vec2(4.0, 1.0)), radius::SM, BG_3);
+        }
+        let inner = row.shrink2(vec2(12.0, 0.0));
+        let length = v.duration.map(youtube::duration_text).unwrap_or_default();
+        let matches = matches!((v.duration, tab_s), (Some(d), Some(t)) if (d - t).abs() <= 8.0);
+        let len = p.text(pos2(inner.right(), row.top() + 17.0), Align2::RIGHT_CENTER, &length, font::mono_bold(13.0), if matches { ACCENT } else { TEXT_2 });
+        let title = widgets::elide(&p, &v.title, &font::ui_semibold(14.0), len.left() - inner.left() - 10.0);
+        p.text(pos2(inner.left(), row.top() + 17.0), Align2::LEFT_CENTER, title, font::ui_semibold(14.0), TEXT_1);
+        let mut sub = v.channel.clone();
+        if cached[i] {
+            sub.push_str(" · já baixado");
+        } else if matches {
+            sub.push_str(" · mesma duração da tab");
+        }
+        let sub = widgets::elide(&p, &sub, &font::ui(13.0), inner.width());
+        p.text(pos2(inner.left(), row.top() + 37.0), Align2::LEFT_CENTER, sub, font::ui(13.0), TEXT_3);
+        if r.on_hover_text("Baixar o áudio deste vídeo").clicked() {
+            clicked = Some(i);
+        }
+    }
     clicked
 }

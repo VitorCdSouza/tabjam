@@ -7,9 +7,10 @@
 //! the Python that tools/install-demucs.sh sets up, and is kept in the cache by the file's content (its SHA-256), not
 //! by tab: closing the tab keeps the parts, another file separates again.
 //!
-//! Slowed down, the recording keeps its pitch through WSOLA: frames of `2 * HOP` samples taken from the recording
-//! `HOP * speed` apart, each nudged by up to `SEEK` to where it best continues the frame before, overlapped by half
-//! under a Hann window.
+//! Slowed down, or following a tab whose tempo is not quite the recording's, the recording keeps its pitch through
+//! WSOLA: frames of `2 * HOP` samples taken from where the song is every `HOP` output samples (the song moving `speed`
+//! per sample, and mapped into the recording by the sync), each nudged by up to `SEEK` to where it best continues the
+//! frame before, overlapped by half under a Hann window.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -79,7 +80,7 @@ pub struct Stretch {
     // output ready to go, and the second half of the last frame, to overlap with the next.
     ready: std::collections::VecDeque<[f32; 2]>,
     tail: Vec<[f32; 2]>,
-    // where the next frame is due in the recording, and where the last one was taken from.
+    // the song sample the next frame is due at, and the recording frame the last one was taken from.
     next_in: f64,
     last_in: Option<i64>,
     window: Vec<f32>,
@@ -87,7 +88,7 @@ pub struct Stretch {
 }
 
 impl Stretch {
-    /// Starts over at frame `at` of the recording, as after a seek.
+    /// Starts over at song sample `at`, as after a seek.
     pub fn reset(&mut self, at: f64) {
         self.ready.clear();
         self.tail.clear();
@@ -95,26 +96,27 @@ impl Stretch {
         self.last_in = None;
     }
 
-    /// Where the recording's next input frame is due.
+    /// The song sample the next frame is due at.
     pub fn position(&self) -> f64 {
         self.next_in
     }
 
-    /// The next `out.len()` stretched frames, moving `speed` recording frames per output frame.
-    pub fn render(&mut self, rec: &Recording, gains: &[f32], speed: f64, out: &mut [[f32; 2]]) {
+    /// The next `out.len()` stretched frames, the song moving `speed` samples per output frame and `map` taking a song
+    /// sample to the recording's frame.
+    pub fn render(&mut self, rec: &Recording, gains: &[f32], speed: f64, map: &dyn Fn(f64) -> f64, out: &mut [[f32; 2]]) {
         if self.window.len() != 2 * HOP {
             self.window = (0..2 * HOP).map(|n| 0.5 - 0.5 * (std::f32::consts::TAU * n as f32 / (2 * HOP) as f32).cos()).collect();
         }
         for o in out.iter_mut() {
             if self.ready.is_empty() {
-                self.hop(rec, gains, speed);
+                self.hop(rec, gains, speed, map);
             }
             *o = self.ready.pop_front().unwrap_or([0.0; 2]);
         }
     }
 
-    fn hop(&mut self, rec: &Recording, gains: &[f32], speed: f64) {
-        let nominal = self.next_in.round() as i64;
+    fn hop(&mut self, rec: &Recording, gains: &[f32], speed: f64, map: &dyn Fn(f64) -> f64) {
+        let nominal = map(self.next_in).round() as i64;
         // the frame that best continues the last one: the natural continuation (`last + HOP`) compared with the first
         // half of every candidate around the nominal place, on the left + right sum.
         let start = match self.last_in {
@@ -423,7 +425,7 @@ mod tests {
         let mut s = Stretch::default();
         s.reset(0.0);
         let mut out = vec![[0.0f32; 2]; RATE as usize];
-        s.render(&rec, &gains, 0.5, &mut out);
+        s.render(&rec, &gains, 0.5, &|x| x, &mut out);
         let f = crossings(&out[HOP * 2..]);
         assert!((f - 440.0).abs() < 8.0, "{f}");
         assert!((s.position() - RATE as f64 * 0.5).abs() < (HOP * 2) as f64, "{}", s.position());
