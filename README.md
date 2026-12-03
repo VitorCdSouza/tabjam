@@ -66,19 +66,20 @@ src/
 ├── state.rs         session, history, track per song
 ├── audio/           SDL3 interop, synth output, input and YIN pitch tracker
 ├── pedal/           Tank-G: frame codec, ALSA rawmidi port, client, simulator, tones
-└── ui/              the window: top bar, sheet, highway, chord diagrams, pedal panel
-assets/              icon and fallback SoundFont (built into the binary)
+├── theme.rs         the redesign's tokens and fonts
+└── ui/              the window: top bar and search, song tabs and strip, sheet, highway, transport, dock,
+                     pedal panel (logic in pedal_panel.rs, drawing in pedal_view.rs, tests in pedal_tests.rs)
+assets/              icon, fonts and fallback SoundFont (built into the binary)
 tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
 ```
 
-- The look follows fretdeck (`fretdeck/internal/ui/styles.go`): its palette on
-  a terminal background, a monospace font, flat controls, tabs with a bar under
-  them, brass section heads. The bottom bar is a player bar in Spotify's layout
-  (song, play/pause over the seek bar, pedal drawer). The top bar, folded away
-  by the tab hanging from its line, has the view on the left ("normal" for the
-  tab, "following" for the notes coming down) and the search in the middle as
-  YouTube draws it: a pill whose list drops over the sheet. The palette and the
-  widgets live in `src/ui/theme.rs`.
+- The look is the redesign in `docs/ui-handoff.md`: its tokens (colours, spacing, sizes, type) live in
+  `src/theme.rs`, with Barlow, Barlow Condensed and JetBrains Mono in `assets/fonts` (OFL). Brass marks the
+  position, the main action and the selection; blue marks only the practice modes that are on. The window is a
+  top bar (view, search, pedal chip), the song tabs (with two songs or more), the song strip (tracks, capo, key,
+  mixer and fretboard docks), the tab or the highway, and the transport (seek bar split by section with the A–B
+  loop, listening, play, speed, metronome, count-in); the pedal panel sits on the right and pushes the middle
+  aside. Each region has its own file in `src/ui/`; shared controls are in `src/ui/widgets.rs`.
 - The window icon is `assets/tabjam.png`, rendered from `assets/tabjam.svg`:
   `magick -background none -density 384 tabjam.svg -resize 256x256 -depth 8 tabjam.png`.
 - `src/score.rs` began as a port of the .NET version's ScoreBuilder, itself a
@@ -105,28 +106,45 @@ tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
   get "Device or resource busy".
 - The first write of a session to the stored presets is preceded by a copy of
   all 36 in `~/.local/share/tabjam/tank-g/auto-*.bin` (`$XDG_DATA_HOME`).
-- "tuning automático", the first control of the pedal panel
-  (`src/pedal/tone.rs`, flag kept in
-  `~/.local/share/tabjam/tank-g/tone-slot.json`): while on, each song and
-  track gets a tone from Claude through `claude -p --json-schema` (Sonnet, no
-  tools, no settings, no MCP; the schema is built from `BLOCKS` in
-  `src/pedal/preset.rs`), stored in 9D over 9D's own bytes 18–20, and 9D is
-  loaded, with the pedal reached even while the drawer is closed. Answers are
-  kept per song and track in `~/.cache/tabjam/tone`. It acts on a new tone, on
-  the flag going on and on a connection, never on the poll, so a footswitch
-  move away from 9D holds until the next song. Off loads the preset that
-  sounded before, when 9D is still the one sounding. Drums and vocal tracks
+- "tuning automático" (the card in the pedal panel, `src/pedal/tone.rs`, flag
+  kept in `~/.local/share/tabjam/tank-g/tone-slot.json`) follows the song tab in
+  front: while on, each song and track gets a tone from Claude through
+  `claude -p --json-schema` (Sonnet, no tools, no settings, no MCP; the schema
+  is built from `BLOCKS` in `src/pedal/preset.rs`), kept per song and track in
+  `~/.cache/tabjam/tone`, stored in 9D over 9D's own bytes 18–20, and 9D is
+  loaded, with the pedal reached even while the panel is closed. A tone is
+  written only for the tab in front and only while the song is stopped, so it
+  never clicks mid-song nor lands on another song; a tone still being made
+  shows a spinner on its tab and finishes into the cache if the tab goes to
+  the back. Choosing 9D turns it on, choosing any other preset (in the grid or
+  with a footswitch) turns it off; off, switching tabs leaves the pedal alone,
+  and turning it off loads the preset that sounded before when 9D still sounds.
+  9D is read-only in the panel: never a save or restore target, never
+  "alterado"; "Copiar 9D para…" makes an editable copy. Drums and vocal tracks
   leave the pedal as it is. While on, the pedal's USB sound is metered
   (`LevelMeter` in `src/audio/input.rs`, `src/pedal/loudness.rs`): playing on
   the preset from before sets a reference level, a song's 9D starts 6 dB under
   Claude's AMP Volume, and playing on 9D moves that Volume (up 3 dB a step at
   most) until 9D plays within 1.5 dB of the reference; the volume found is
-  saved in 9D and remembered per song in `tone-slot.json`. A Volume moved by
-  hand stops it. The manual's list of the 9 preamp models is an image missing
+  saved in 9D and remembered per song and track in `tone-slot.json`. A Volume
+  moved by hand stops it. The races that put a tone on the wrong song are
+  covered by the simulator tests in `src/ui/pedal_tests.rs`. The manual's list
+  of the 9 preamp models is an image missing
   from its PDF, so Claude guesses the amp type. `TABJAM_CLAUDE` points at the
   CLI when it is not on the PATH or in `~/.local/bin`.
 
-## Status (2026-10-21)
+## Status (2026-12-03)
+
+The redesign (`docs/ui-handoff.md`) is in: song tabs that all come back on the
+next start, each with its place, speed, loop, capo and key; the A–B loop and
+the metronome in the player; capo (the tab's frets) and key (the sound); the
+mixer (mute and solo) and fretboard docks; the pedal panel's 36-preset grid
+with one effect editor. Checked with unit tests, `--pedal-selftest` and
+`--snapshot`; the metronome's click and the new panel on the real Tank-G are
+still to be tried by hand. The handoff's pending items (§14) still stand: the
+Tank-G's real knob names and ranges, and per-track volume in the mixer.
+
+Earlier status (2026-10-21):
 
 Working and verified on this machine:
 
