@@ -2,32 +2,33 @@
 //! off white for text, flat controls in a monospace font. The controls the app draws itself live here: a toggle is a
 //! tab with a bar under it, a button is a word that turns brass under the pointer, a knob is a hairline.
 
+use crate::theme::color;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, Response, Sense,
+    self, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x23, 0x26, 0x27);
-pub const ROW: Color32 = Color32::from_rgb(0x33, 0x2C, 0x23);
-pub const FAINT: Color32 = Color32::from_rgb(0x5C, 0x53, 0x48);
-pub const SUBTLE: Color32 = Color32::from_rgb(0xA2, 0x96, 0x8A);
-pub const INK: Color32 = Color32::from_rgb(0xED, 0xE6, 0xD8);
-pub const BRASS: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
-pub const SAGE: Color32 = Color32::from_rgb(0x8F, 0xBF, 0x6F);
-pub const RUST: Color32 = Color32::from_rgb(0xD9, 0x60, 0x3F);
-pub const COPPER: Color32 = Color32::from_rgb(0xCF, 0x8B, 0x4C);
+// The old palette, mapped onto the redesign's tokens (`crate::theme::color`) while the screens move over to them.
+pub const BG: Color32 = color::BG_0;
+pub const ROW: Color32 = color::BG_3;
+pub const FAINT: Color32 = color::LINE_STRONG;
+pub const SUBTLE: Color32 = color::TEXT_2;
+pub const INK: Color32 = color::TEXT_1;
+pub const BRASS: Color32 = color::ACCENT;
+pub const SAGE: Color32 = color::HIT;
+pub const RUST: Color32 = color::MISS;
+pub const COPPER: Color32 = color::WARN;
 
 pub fn alpha(c: Color32, a: f32) -> Color32 {
-    let a = a.clamp(0.0, 1.0);
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
+    color::with_alpha(c, a)
 }
 
 pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
+    crate::theme::font::mono(size)
 }
 
 pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
+    crate::theme::font::ui_bold(size)
 }
 
 // the system's file for a font, as fontconfig picks it.
@@ -36,82 +37,25 @@ fn font_file(pattern: &str) -> Option<Vec<u8>> {
     std::fs::read(String::from_utf8(out.stdout).ok()?.trim()).ok()
 }
 
+/// The redesign's fonts and style (`crate::theme`), with the system's symbol fonts last in every family for the
+/// signs Barlow and JetBrains Mono lack (♩ ✓ ✗ ▸ ●).
 pub fn install(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut regular = vec![];
-    let mut heavy = vec![];
-    for (name, pattern, list) in [
-        ("mono", "Noto Sans Mono", &mut regular),
-        ("mono-bold", "Noto Sans Mono:bold", &mut heavy),
-    ] {
+    crate::theme::install_fonts(ctx);
+    for (name, pattern) in [("symbols", "Noto Sans Symbols 2"), ("symbols1", "Noto Sans Symbols"), ("sans", "Noto Sans")] {
         if let Some(data) = font_file(pattern) {
-            fonts.font_data.insert(name.into(), FontData::from_owned(data).into());
-            list.push(name.to_owned());
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                name,
+                FontData::from_owned(data),
+                vec![
+                    egui::epaint::text::InsertFontFamily { family: FontFamily::Proportional, priority: egui::epaint::text::FontPriority::Lowest },
+                    egui::epaint::text::InsertFontFamily { family: FontFamily::Monospace, priority: egui::epaint::text::FontPriority::Lowest },
+                ],
+            ));
         }
     }
-    // the symbols the mono font lacks (♩ ✓ ✗ ▸ ●) come from these, then from egui's own.
-    let mut fallback = vec![];
-    for (name, pattern) in [("sans", "Noto Sans"), ("symbols", "Noto Sans Symbols 2"), ("symbols1", "Noto Sans Symbols")] {
-        if let Some(data) = font_file(pattern) {
-            fonts.font_data.insert(name.into(), FontData::from_owned(data).into());
-            fallback.push(name.to_owned());
-        }
-    }
-    let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let chain = |first: &[String]| -> Vec<String> {
-        first.iter().chain(&fallback).chain(&defaults).cloned().collect()
-    };
-    let regular_chain = chain(&regular);
-    let bold_chain = chain(if heavy.is_empty() { &regular } else { &heavy });
-    fonts.families.insert(FontFamily::Proportional, regular_chain.clone());
-    fonts.families.insert(FontFamily::Monospace, regular_chain);
-    fonts.families.insert(FontFamily::Name("bold".into()), bold_chain);
-    ctx.set_fonts(fonts);
-
+    crate::theme::apply(ctx);
     ctx.all_styles_mut(|s| {
-        s.text_styles.insert(egui::TextStyle::Body, mono(13.0));
-        s.text_styles.insert(egui::TextStyle::Button, mono(13.0));
-        s.text_styles.insert(egui::TextStyle::Monospace, mono(13.0));
-        s.text_styles.insert(egui::TextStyle::Small, mono(11.0));
-        s.text_styles.insert(egui::TextStyle::Heading, bold(16.0));
-        s.spacing.item_spacing = vec2(8.0, 6.0);
-        s.spacing.button_padding = vec2(6.0, 2.0);
         s.interaction.tooltip_delay = 0.4;
-        let v = &mut s.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = BG;
-        v.window_fill = BG;
-        v.extreme_bg_color = BG;
-        v.faint_bg_color = ROW;
-        v.window_stroke = Stroke::new(1.0, FAINT);
-        v.window_corner_radius = CornerRadius::ZERO;
-        v.menu_corner_radius = CornerRadius::ZERO;
-        v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(160) };
-        v.selection.bg_fill = ROW;
-        v.selection.stroke = Stroke::new(1.0, BRASS);
-        v.hyperlink_color = BRASS;
-        v.override_text_color = None;
-        v.text_cursor.stroke = Stroke::new(1.5, BRASS);
-        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = CornerRadius::ZERO;
-            w.bg_fill = Color32::TRANSPARENT;
-            w.weak_bg_fill = Color32::TRANSPARENT;
-            w.bg_stroke = Stroke::NONE;
-            w.expansion = 0.0;
-        }
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, INK);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, FAINT);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, INK);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, FAINT);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0, INK);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, BRASS);
-        v.widgets.hovered.weak_bg_fill = ROW;
-        v.widgets.active.fg_stroke = Stroke::new(1.0, BRASS);
-        v.widgets.active.bg_stroke = Stroke::new(1.0, BRASS);
-        v.widgets.active.weak_bg_fill = ROW;
-        v.widgets.open.fg_stroke = Stroke::new(1.0, INK);
-        v.widgets.open.bg_stroke = Stroke::new(1.0, BRASS);
-        v.widgets.open.weak_bg_fill = ROW;
         // scroll bars as octo-hub draws them: a thin faint line that widens and lightens under the pointer.
         s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.spacing.scroll.floating = true;

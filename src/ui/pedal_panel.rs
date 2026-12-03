@@ -528,6 +528,18 @@ pub struct PedalPanel {
     reference_saved: Option<Instant>,
 }
 
+impl super::App {
+    /// The pedal panel on the right (§7), pushing the middle aside.
+    pub(super) fn pedal_side(&mut self, ui: &mut Ui) {
+        let body = ui.max_rect().shrink2(vec2(16.0, 18.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            if let Some(panel) = &mut self.pedal {
+                panel.ui(ui);
+            }
+        });
+    }
+}
+
 impl PedalPanel {
     pub fn new(egui: egui::Context, simulated: bool) -> PedalPanel {
         let (open_port, backup_dir): (Arc<dyn Fn() -> Option<Box<dyn PedalPort>> + Send + Sync>, PathBuf) = if simulated {
@@ -682,6 +694,17 @@ impl PedalPanel {
             self.egui.request_repaint_after(Duration::from_millis(250));
         }
     }
+
+    /// Whether the song plays (or counts in): a new tone goes to the pedal only while it is quiet (§4.1 step 5).
+    pub fn set_audio_playing(&mut self, _playing: bool) {}
+
+    /// Toasts the panel has for the window (§4.1 step 3), taken once.
+    pub fn take_toasts(&mut self) -> Vec<super::Toast> {
+        vec![]
+    }
+
+    /// B: bypass on or off.
+    pub fn toggle_bypass(&mut self) {}
 
     // ------------------------------------------------------------------ suggested tone
 

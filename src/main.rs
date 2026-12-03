@@ -6,6 +6,7 @@ mod score;
 mod selftest;
 mod songsterr;
 mod state;
+mod theme;
 mod timeline;
 mod ui;
 

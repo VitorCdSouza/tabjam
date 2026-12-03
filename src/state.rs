@@ -73,6 +73,48 @@ impl Session {
     }
 }
 
+/// Every song tab open when TabJam last ran, each where it stood, and the one in front (docs/ui-handoff.md §4.1),
+/// with the settings that hold for all of them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TabsSession {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+    pub following: bool,
+    pub metronome: bool,
+    pub count_in: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedTab {
+    pub song_id: i64,
+    pub title: String,
+    pub artist: String,
+    pub track: Option<usize>,
+    pub position: f64,
+    pub speed: u32,
+    pub loop_ab: Option<(f64, f64)>,
+    pub capo: i32,
+    pub transpose: i32,
+}
+
+impl Default for SavedTab {
+    fn default() -> Self {
+        SavedTab { song_id: 0, title: String::new(), artist: String::new(), track: None, position: 0.0, speed: 100, loop_ab: None, capo: 0, transpose: 0 }
+    }
+}
+
+impl TabsSession {
+    pub fn load() -> Option<TabsSession> {
+        load_json(&state_path("tabs.json"))
+    }
+
+    pub fn save(&self) {
+        save_json(&state_path("tabs.json"), self);
+    }
+}
+
 /// How much the tab is zoomed, from ctrl+scroll or ctrl+plus/minus over it; the rest of the window keeps its size.
 pub struct Zoom;
 

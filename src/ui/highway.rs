@@ -62,8 +62,6 @@ pub struct Highway {
     points: u64,
     judgement: Option<(String, Color32, Instant)>,
     pub listening: bool,
-    // the count before the song starts: when it ends.
-    count_end: Option<Instant>,
 }
 
 impl Default for Highway {
@@ -81,7 +79,6 @@ impl Default for Highway {
             points: 0,
             judgement: None,
             listening: false,
-            count_end: None,
         }
     }
 }
@@ -91,30 +88,9 @@ impl Highway {
         1 + (self.streak / 10).min(3) as u64
     }
 
-    pub fn counting_in(&self) -> bool {
-        self.count_end.is_some()
-    }
-
-    pub fn count_in(&mut self, seconds: u64) {
-        self.count_end = Some(Instant::now() + std::time::Duration::from_secs(seconds));
-    }
-
-    pub fn cancel_count_in(&mut self) {
-        self.count_end = None;
-    }
-
-    // true once, when the count has run out and the song should start.
-    pub fn count_done(&mut self) -> bool {
-        if self.count_end.is_some_and(|end| Instant::now() >= end) {
-            self.count_end = None;
-            return true;
-        }
-        false
-    }
-
-    // true while something moves on its own: a glow fading, a judgement rising, the count running.
+    // true while something moves on its own: a glow fading, a judgement rising.
     pub fn animating(&self) -> bool {
-        !self.flash.is_empty() || self.judgement.is_some() || self.count_end.is_some()
+        !self.flash.is_empty() || self.judgement.is_some()
     }
 
     // every played note of `track` in the order the player plays them, repeats unrolled.
@@ -394,17 +370,6 @@ impl Highway {
                 let size = 30.0 + 8.0 * (1.0 - age / 120.0).max(0.0);
                 painter.text(p(jx, hit_y - 90.0 - age * 0.04), Align2::CENTER_CENTER, text, bold(size as f32), alpha(*color, fade as f32));
             }
-        }
-
-        // the count in, big over the middle of the lanes, each second shrinking as it runs out.
-        if let Some(end) = self.count_end {
-            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-            let second = (left.ceil() as i64).max(1);
-            let fraction = left - left.floor();
-            let center = p(cx, hit_y / 2.0);
-            painter.circle(center, 70.0, alpha(BG, 0.85), Stroke::new(2.0, BRASS));
-            painter.text(center + vec2(0.0, -4.0), Align2::CENTER_CENTER, second.to_string(), bold((64.0 + 24.0 * fraction) as f32), BRASS);
-            painter.text(center + vec2(0.0, 46.0), Align2::CENTER_CENTER, "prepare-se", mono(12.0), SUBTLE);
         }
     }
 }
