@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Key, Modifiers, Rect, Ui, ViewportCommand};
 
 use crate::audio::input::{Heard, Input, InputChannel};
-use crate::audio::pitch::SILENCE_RMS;
+use crate::audio::chroma::{self, Chroma};
+use crate::audio::pitch::{self, SILENCE_RMS};
+use crate::audio::sdl::RATE;
 use crate::audio::player::{ChannelSetup, Player};
 use crate::audio::sdl;
 use crate::music::{format_time, note_name};
@@ -49,6 +51,8 @@ const COUNT_IN_SECONDS: u64 = 5;
 const FRAME: Duration = Duration::from_millis(16);
 // a note played this long before its beat comes still lets the beat through.
 const EARLY_PICK: Duration = Duration::from_millis(250);
+// a strum's chromagram is read this long after its pick.
+const CHORD_LATE_MS: f64 = (chroma::AFTER_PICK as f64 + 0.5) * pitch::HOP as f64 * 1000.0 / RATE as f64;
 // how far ctrl+scroll zooms the tab out and in, and how much a ctrl+plus or minus does.
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 const ZOOM_STEP: f32 = 1.1;
@@ -238,10 +242,15 @@ pub struct App {
     wait_on: bool,
     wait_listens: bool,
     strikes: Vec<(i32, i32, Instant)>,
+    // the chromagrams of the latest starts, as (start number, chromagram, when), for a waited chord.
+    chords: Vec<(i32, Chroma, Instant)>,
     used_pick: i32,
     expected: Vec<i32>,
     heard_text: String,
     heard_midi: Option<i32>,
+    // the pitch classes of the last strum on an expected chord, shown in "Tocada" for a while instead of the one
+    // pitch YIN reads in it.
+    heard_chord: Option<(String, Instant)>,
     result: Option<bool>,
 
     song_tracks: SongTracks,
@@ -308,10 +317,12 @@ impl App {
             wait_on: false,
             wait_listens: false,
             strikes: vec![],
+            chords: vec![],
             used_pick: 0,
             expected: vec![],
             heard_text: "—".into(),
             heard_midi: None,
+            heard_chord: None,
             result: None,
             song_tracks: SongTracks::load(),
             history: History::load(),
@@ -1007,6 +1018,7 @@ impl App {
                 // a new input counts its starts from zero.
                 self.used_pick = 0;
                 self.strikes.clear();
+                self.chords.clear();
             }
             Err(e) => self.set_status(format!("não abriu a entrada: {e}"), true),
         }
@@ -1017,6 +1029,7 @@ impl App {
         self.cur.highway.listening = false;
         self.heard_text = "—".into();
         self.heard_midi = None;
+        self.heard_chord = None;
         self.result = None;
     }
 
@@ -1057,8 +1070,19 @@ impl App {
         let now = Instant::now();
         for h in heard {
             match h {
+                // a chord is judged by its chromagram, which comes after the note; its one pitch says little.
                 Heard::Note(n) => {
-                    self.result = if self.expected.is_empty() { None } else { Some(Self::hits(&self.expected, n.midi)) };
+                    if !chroma::is_chord(&self.expected) {
+                        self.result = if self.expected.is_empty() { None } else { Some(Self::hits(&self.expected, n.midi)) };
+                    }
+                }
+                Heard::Chord(pick, c) => {
+                    if chroma::is_chord(&self.expected) {
+                        self.result = Some(chroma::plays(&c, &self.expected));
+                        self.heard_chord = Some((chroma::label(&c), now));
+                    }
+                    self.chords.push((pick, c, now));
+                    self.cur.highway.heard_chord(&c, CHORD_LATE_MS);
                 }
                 // a start's first sure pitch lets the waited beat through, without waiting for the note to hold.
                 Heard::Struck(pick, midi) => {
@@ -1068,9 +1092,15 @@ impl App {
             }
         }
         self.strikes.retain(|s| now.duration_since(s.2) <= EARLY_PICK);
+        self.chords.retain(|s| now.duration_since(s.2) <= EARLY_PICK);
         let Some(waited) = self.player.as_ref().and_then(|p| p.waiting()) else { return };
         let expected = self.moment_at(waited).map(|m| m.midi.clone()).unwrap_or_default();
-        if let Some(&(pick, _, _)) = self.strikes.iter().rev().find(|s| s.0 > self.used_pick && Self::hits(&expected, s.1)) {
+        let by_note = self.strikes.iter().rev().find(|s| s.0 > self.used_pick && Self::hits(&expected, s.1)).map(|s| s.0);
+        let by_chord = || {
+            let chord = chroma::is_chord(&expected);
+            self.chords.iter().rev().find(|s| chord && s.0 > self.used_pick && chroma::plays(&s.1, &expected)).map(|s| s.0)
+        };
+        if let Some(pick) = by_note.or_else(by_chord) {
             self.used_pick = pick;
             if let Some(p) = &self.player {
                 p.release();

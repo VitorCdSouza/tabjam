@@ -13,6 +13,7 @@ use std::time::Instant;
 use eframe::egui::{Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
 use super::widgets::{self, text_width};
+use crate::audio::chroma::{self, Chroma};
 use crate::music::pitch_class;
 use crate::score::{QUARTER_TICKS, Score};
 use crate::theme::color::*;
@@ -380,7 +381,36 @@ impl Highway {
             }
         }
         let Some(best) = best else { return };
-        let (group, off) = (self.gems[best].group, (self.gems[best].ms - now).abs());
+        self.credit(best, (self.gems[best].ms - now).abs());
+    }
+
+    // a strum's chromagram, read `late_ms` after its pick: the nearest unplayed chord within the window that it
+    // plays is played. A chord seldom reads as one of its notes, so it is judged by its pitch classes instead.
+    pub fn heard_chord(&mut self, c: &Chroma, late_ms: f64) {
+        let now = self.shown_ms - late_ms;
+        let mut best: Option<usize> = None;
+        for (i, g) in self.gems.iter().enumerate() {
+            if g.ms > now + HIT_WINDOW_MS {
+                break;
+            }
+            if g.hit || g.dead || g.ms < now - HIT_WINDOW_MS || best.is_some_and(|b| self.gems[b].group == g.group) {
+                continue;
+            }
+            if best.is_some_and(|b| (self.gems[b].ms - now).abs() <= (g.ms - now).abs()) {
+                continue;
+            }
+            let notes: Vec<i32> = self.gems.iter().filter(|o| o.group == g.group && !o.dead).map(|o| o.midi).collect();
+            if chroma::is_chord(&notes) && chroma::plays(c, &notes) {
+                best = Some(i);
+            }
+        }
+        let Some(best) = best else { return };
+        self.credit(best, (self.gems[best].ms - now).abs());
+    }
+
+    // the beat of gem `best` is played, `off` ms from its time.
+    fn credit(&mut self, best: usize, off: f64) {
+        let group = self.gems[best].group;
         let at = Instant::now();
         for g in self.gems.iter_mut().filter(|g| g.group == group) {
             g.hit = true;

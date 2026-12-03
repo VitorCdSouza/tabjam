@@ -48,13 +48,65 @@ const WINDOW: usize = FRAME - TAU_MAX;
 // 1400 Hz is above the 22nd fret of the high E string.
 pub const F_MAX: f64 = 1400.0;
 const THRESHOLD: f32 = 0.12;
-// below this the frame is silence; a decaying string would otherwise keep producing octave noise.
-pub const SILENCE_RMS: f64 = 0.012;
+// below this the frame is silence; a decaying string would otherwise keep producing octave noise. The pedalboard's
+// USB input is quiet (a soft open A or B peaks at 0.07, 0.013 RMS at most, half the frames of a held note under
+// 0.003) over a floor of 0.0001, so the gate sits low.
+pub const SILENCE_RMS: f64 = 0.002;
+// the input is low-passed here before YIN. A real string's high partials are stretched (inharmonicity): on the
+// pedalboard's tone the open A's partials around 2.5 kHz were the loudest and stood 117.6 Hz apart, so YIN read
+// A#2 +15 cents on a 110 Hz note. Fundamentals reach F_MAX, under this.
+pub const LOW_PASS: f64 = 1500.0;
 
-pub fn detect(frame: &[f32], sample_rate: f64, diff: &mut [f32]) -> PitchFrame {
-    let sum: f64 = frame.iter().map(|&s| (s * s) as f64).sum();
-    let rms = (sum / frame.len() as f64).sqrt();
-    let hop_sum: f64 = frame[frame.len() - HOP..].iter().map(|&s| (s * s) as f64).sum();
+/// The low-pass before YIN: fourth-order Butterworth at LOW_PASS, two biquads, streamed sample by sample.
+pub struct LowPass {
+    stages: [Biquad; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl Biquad {
+    // the low-pass of the Audio EQ Cookbook.
+    fn low_pass(freq: f64, q: f64, rate: f64) -> Biquad {
+        let w0 = 2.0 * std::f64::consts::PI * freq / rate;
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let b = [(1.0 - cos) / 2.0 / a0, (1.0 - cos) / a0, (1.0 - cos) / 2.0 / a0];
+        Biquad { b, a: [-2.0 * cos / a0, (1.0 - alpha) / a0], ..Default::default() }
+    }
+
+    fn run(&mut self, v: f64) -> f64 {
+        let out = self.b[0] * v + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [v, self.x[0]];
+        self.y = [out, self.y[0]];
+        out
+    }
+}
+
+impl LowPass {
+    pub fn new(rate: f64) -> LowPass {
+        // the two Q values that make a fourth-order Butterworth.
+        LowPass { stages: [Biquad::low_pass(LOW_PASS, 0.5412, rate), Biquad::low_pass(LOW_PASS, 1.3066, rate)] }
+    }
+
+    pub fn run(&mut self, x: &[f32]) -> Vec<f32> {
+        x.iter().map(|&v| self.stages.iter_mut().fold(v as f64, |s, st| st.run(s)) as f32).collect()
+    }
+}
+
+/// YIN on `frame`, the low-passed input; the level, and with it the silence gate, comes from `level`, the same
+/// samples unfiltered: on the pedalboard's tone almost all the energy is above the low-pass (96% between 1.5 and 5
+/// kHz on an open B), so the filtered level says nothing of how hard a string was played.
+pub fn detect(frame: &[f32], level: &[f32], sample_rate: f64, diff: &mut [f32]) -> PitchFrame {
+    let sum: f64 = level.iter().map(|&s| (s * s) as f64).sum();
+    let rms = (sum / level.len() as f64).sqrt();
+    let hop_sum: f64 = level[level.len() - HOP..].iter().map(|&s| (s * s) as f64).sum();
     let hop_rms = (hop_sum / HOP as f64).sqrt();
     let quiet = PitchFrame { freq: 0.0, confidence: 0.0, rms, hop_rms };
     if rms < SILENCE_RMS {
@@ -173,6 +225,8 @@ pub struct NoteTracker {
     pub starts: i32,
     struck_midi: i32,
     struck_count: i32,
+    // whether the last start was a pick, not a new pitch on a string still sounding.
+    by_pick: bool,
 }
 
 impl Default for NoteTracker {
@@ -191,6 +245,7 @@ impl Default for NoteTracker {
             starts: 0,
             struck_midi: 0,
             struck_count: 0,
+            by_pick: false,
         }
     }
 }
@@ -202,12 +257,19 @@ impl NoteTracker {
         (self.since_start < ATTACK_MEMORY && self.struck_count >= 2).then_some(self.struck_midi)
     }
 
+    /// Hops since the last note was picked, or None when it began without a pick (a hammer-on, a slide, or a
+    /// strum's strings fading one after another); the chord of a strum is read a fixed number of hops after it.
+    pub fn since_pick(&self) -> Option<i32> {
+        self.by_pick.then_some(self.since_start)
+    }
+
     pub fn push(&mut self, frame: PitchFrame, time: Duration) -> Option<DetectedNote> {
         self.rose(frame.rms);
         // a pick starts the note over, so the same note picked again with no gap counts again.
         if self.picked(frame.hop_rms) {
             self.starts += 1;
             self.since_start = 0;
+            self.by_pick = true;
             self.since_rise = 0;
             self.current = None;
             self.pending_count = 0;
@@ -244,6 +306,7 @@ impl NoteTracker {
         if self.pending_count == 2 && self.current.is_some_and(|c| c != midi) && self.since_start >= PICK_GAP {
             self.starts += 1;
             self.since_start = 0;
+            self.by_pick = false;
             self.struck_count = 2;
         }
         if self.pending_count != MIN_FRAMES || Some(midi) == self.current {
@@ -311,9 +374,10 @@ pub mod synthetic {
         let mut tracker = NoteTracker::default();
         let mut diff = vec![0f32; TAU_MAX];
         let mut heard: Vec<(i32, i32, f64)> = Vec::new();
+        let low = LowPass::new(rate as f64).run(x);
         let mut end = FRAME;
         while end <= x.len() {
-            let frame = detect(&x[end - FRAME..end], rate as f64, &mut diff);
+            let frame = detect(&low[end - FRAME..end], &x[end - FRAME..end], rate as f64, &mut diff);
             let time = end as f64 / rate as f64;
             tracker.push(frame, Duration::from_secs_f64(time));
             if let Some(struck) = tracker.struck()
@@ -336,7 +400,7 @@ mod tests {
     fn yin_notes() {
         for (name, freq) in [("E2", 82.41), ("A2", 110.0), ("G3", 196.0), ("E4", 329.63), ("B4", 493.88)] {
             let frame = pluck(freq, 44100, FRAME);
-            let r = detect(&frame, 44100.0, &mut vec![0f32; TAU_MAX]);
+            let r = detect(&frame, &frame, 44100.0, &mut vec![0f32; TAU_MAX]);
             assert_eq!(note_name(r.midi().round() as i32), name, "{freq} Hz read {:.2}", r.freq);
         }
     }

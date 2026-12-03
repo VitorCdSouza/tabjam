@@ -11,6 +11,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Id, LayerId, Order, Painte
 
 use super::App;
 use super::widgets::{self, icon};
+use crate::audio::chroma;
 use crate::audio::input::InputChannel;
 use crate::audio::pitch::SILENCE_RMS;
 use crate::audio::player::metronome_clicks;
@@ -25,6 +26,8 @@ const SECTION_GAP: f32 = 3.0;
 const BACK_GRACE_MS: f64 = 300.0;
 // the listening reads "no signal" after this long under the silence level.
 const NO_SIGNAL_AFTER: Duration = Duration::from_millis(1500);
+// how long a strum's pitch classes stay in "Tocada".
+const CHORD_SHOWN: Duration = Duration::from_millis(1500);
 // the middle block: four 66 buttons, the 80 play with 6 either side, gaps of 10.
 const CENTER_W: f32 = 66.0 * 4.0 + 92.0 + 10.0 * 4.0;
 const COLUMN_GAP: f32 = 24.0;
@@ -585,7 +588,9 @@ impl App {
             Some(false) => Stroke::new(2.0, MISS),
             None => Stroke::new(1.0, LINE),
         };
-        let heard_text = heard.filter(|_| on && !no_signal).map(note_name);
+        // a strum on an expected chord shows its pitch classes for a while, not the one pitch YIN reads in it.
+        let chord = self.heard_chord.as_ref().filter(|c| c.1.elapsed() < CHORD_SHOWN).map(|c| c.0.clone());
+        let heard_text = chord.filter(|_| chroma::is_chord(&expected)).or_else(|| heard.map(note_name)).filter(|_| on && !no_signal);
         let heard_label = if no_signal { "Sem sinal" } else { "Tocada" };
         note_box(&p, heard_box, heard_label, heard_text.as_deref(), border, if on { TEXT_3 } else { TEXT_OFF });
         match shown_result {
