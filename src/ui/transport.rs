@@ -564,6 +564,9 @@ impl App {
         icon::chevron_down(&p, Rect::from_min_size(pos2(shown.right() + 2.0, shown.center().y - 7.0), vec2(14.0, 14.0)), caption_color);
         if menu.clicked() {
             self.transport.menu_open = !self.transport.menu_open;
+            if self.transport.menu_open {
+                self.load_devices();
+            }
         } else if body.clicked() {
             self.toggle_listening();
         }
@@ -640,6 +643,7 @@ impl App {
             });
         if let Some(i) = pick_device {
             self.transport.menu_open = false;
+            self.device_picked = true;
             if i != self.device {
                 self.device = i;
                 // an open input moves to the new device.

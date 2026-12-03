@@ -837,6 +837,7 @@ impl App {
         }
         if device != self.device {
             self.device = device;
+            self.device_picked = true;
             // the input open listens on the device picked from now on.
             if self.input.is_some() {
                 self.stop_listening();

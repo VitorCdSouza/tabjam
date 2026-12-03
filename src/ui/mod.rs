@@ -230,6 +230,9 @@ pub struct App {
 
     devices: Vec<(u32, String)>,
     device: usize,
+    // an input picked by hand stays picked; until then the pedal's input is taken when it shows up.
+    device_picked: bool,
+    devices_at: Instant,
     input_channel: InputChannel,
     input: Option<Input>,
     wait_on: bool,
@@ -298,6 +301,8 @@ impl App {
             net_error: None,
             devices: vec![],
             device: 0,
+            device_picked: false,
+            devices_at: Instant::now(),
             input_channel: InputChannel::Mix,
             input: None,
             wait_on: false,
@@ -961,16 +966,35 @@ impl App {
 
     // ------------------------------------------------------------------ listening
 
+    // the inputs as they are now: a device plugged in after the start shows up, the one picked stays picked.
     fn load_devices(&mut self) {
-        match sdl::recording_devices() {
-            Ok(d) => self.devices = d,
+        self.devices_at = Instant::now();
+        let devices = match sdl::recording_devices() {
+            Ok(d) => d,
             Err(e) => {
                 self.set_status(format!("sem áudio: {e}"), true);
                 return;
             }
+        };
+        if devices == self.devices {
+            return;
         }
+        let current = self.devices.get(self.device).cloned();
+        self.devices = devices;
         // the pedalboard shows up as a generic USB composite device; prefer it over webcams and headsets.
-        self.device = self.devices.iter().position(|d| d.1.to_lowercase().contains("usb composite")).unwrap_or(0);
+        let pedal = self.devices.iter().position(|d| d.1.to_lowercase().contains("usb composite"));
+        let kept = current.as_ref().and_then(|c| self.devices.iter().position(|d| d == c));
+        self.device = match (self.device_picked, kept, pedal) {
+            (true, Some(k), _) => k,
+            (_, _, Some(p)) => p,
+            (_, Some(k), None) => k,
+            _ => 0,
+        };
+        // an input open on a device that left, or that is not the one chosen any more, moves to the chosen one.
+        if self.input.is_some() && self.devices.get(self.device) != current.as_ref() {
+            self.stop_listening();
+            self.start_listening();
+        }
     }
 
     fn start_listening(&mut self) {
@@ -1197,6 +1221,11 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // a pedal plugged in while the app runs: its input is looked for every couple of seconds.
+        if self.devices_at.elapsed() > Duration::from_secs(2) {
+            self.load_devices();
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
         self.poll_background();
         self.listen();
         self.expire_toasts();
