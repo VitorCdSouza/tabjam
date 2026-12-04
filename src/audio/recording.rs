@@ -173,9 +173,6 @@ pub enum Progress {
     Reading,
     /// The whole recording plays; the parts are being separated, this many percent done.
     Separating(u8),
-    /// The parts are in, and a finer separation of them (BS-RoFormer, see tools/separate.py) is this many percent
-    /// done; it takes their place when it is in.
-    Refining(u8),
     /// The parts are in.
     Ready,
     /// The whole recording plays, but there is nothing to separate it with.
@@ -235,19 +232,9 @@ fn run(path: &Path, shared: &Weak<Mutex<Shared>>, wake: &dyn Fn()) {
             return;
         }
     };
-    let (dir, fine_dir) = (stems_dir(&hash), fine_stems_dir(&hash));
-    if let Ok(rec) = load_stems(&fine_dir) {
-        set(shared, wake, Progress::Ready, Some(Arc::new(rec)));
-        return;
-    }
-    let python = separator();
+    let dir = stems_dir(&hash);
     if let Ok(rec) = load_stems(&dir) {
-        match &python {
-            Some(python) => refine(python, path, &hash, &fine_dir, Arc::new(rec), shared, wake),
-            None => {
-                set(shared, wake, Progress::Ready, Some(Arc::new(rec)));
-            }
-        }
+        set(shared, wake, Progress::Ready, Some(Arc::new(rec)));
         return;
     }
     let whole = match decode(path) {
@@ -257,58 +244,22 @@ fn run(path: &Path, shared: &Weak<Mutex<Shared>>, wake: &dyn Fn()) {
             return;
         }
     };
-    let Some(python) = python else {
+    let Some(python) = separator() else {
         set(shared, wake, Progress::NoSeparator, Some(Arc::new(whole)));
         return;
     };
     if !set(shared, wake, Progress::Separating(0), Some(Arc::new(whole))) {
         return;
     }
-    let result = separate(&python, path, &hash, Model::Fast, &dir, &|p| {
+    let result = separate(&python, path, &hash, &dir, &|p| {
         set(shared, wake, Progress::Separating(p), None);
     });
     match result.and_then(|_| load_stems(&dir)) {
-        Ok(rec) => refine(&python, path, &hash, &fine_dir, Arc::new(rec), shared, wake),
-        Err(e) => {
-            set(shared, wake, Progress::SeparationFailed(e), None);
-        }
-    }
-}
-
-// the quick parts play while the fine ones are made, then give way to them; if the fine ones fail (the model not
-// installed, say), the quick ones stay.
-fn refine(python: &Path, path: &Path, hash: &str, dir: &Path, quick: Arc<Recording>, shared: &Weak<Mutex<Shared>>, wake: &dyn Fn()) {
-    if !set(shared, wake, Progress::Refining(0), Some(quick)) {
-        return;
-    }
-    let result = separate(python, path, hash, Model::Fine, dir, &|p| {
-        set(shared, wake, Progress::Refining(p), None);
-    });
-    match result.and_then(|_| load_stems(dir)) {
         Ok(rec) => {
             set(shared, wake, Progress::Ready, Some(Arc::new(rec)));
         }
         Err(e) => {
-            eprintln!("tabjam: separação fina: {e}");
-            set(shared, wake, Progress::Ready, None);
-        }
-    }
-}
-
-/// The two separations tools/separate.py makes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Model {
-    /// Demucs: a few minutes a song.
-    Fast,
-    /// BS-RoFormer SW: cleaner between guitar and bass, about a quarter of an hour a song.
-    Fine,
-}
-
-impl Model {
-    fn arg(self) -> &'static str {
-        match self {
-            Model::Fast => "fast",
-            Model::Fine => "fine",
+            set(shared, wake, Progress::SeparationFailed(e), None);
         }
     }
 }
@@ -330,11 +281,6 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
 
 pub fn stems_dir(hash: &str) -> PathBuf {
     cache_dir().join("stems").join(hash)
-}
-
-/// The finer separation's parts, beside the quick one's.
-pub fn fine_stems_dir(hash: &str) -> PathBuf {
-    stems_dir(hash).join("fine")
 }
 
 /// The file as 16-bit stereo at the player's rate, through ffmpeg.
@@ -382,8 +328,7 @@ fn running() -> &'static Mutex<HashMap<String, Arc<Mutex<u8>>>> {
     RUNNING.get_or_init(Default::default)
 }
 
-fn separate(python: &Path, src: &Path, hash: &str, model: Model, dir: &Path, report: &dyn Fn(u8)) -> Result<(), String> {
-    let hash = &format!("{hash}/{}", model.arg());
+fn separate(python: &Path, src: &Path, hash: &str, dir: &Path, report: &dyn Fn(u8)) -> Result<(), String> {
     let (percent, mine) = {
         let mut r = running().lock().unwrap();
         match r.get(hash) {
@@ -402,10 +347,7 @@ fn separate(python: &Path, src: &Path, hash: &str, model: Model, dir: &Path, rep
         }
         return Ok(());
     }
-    // one fine separation at a time: each takes every core for a quarter of an hour.
-    static FINE: Mutex<()> = Mutex::new(());
-    let _turn = (model == Model::Fine).then(|| FINE.lock().unwrap_or_else(|e| e.into_inner()));
-    let result = run_separator(python, src, model, dir, &|p| {
+    let result = run_separator(python, src, dir, &|p| {
         *percent.lock().unwrap() = p;
         report(p);
     });
@@ -413,19 +355,18 @@ fn separate(python: &Path, src: &Path, hash: &str, model: Model, dir: &Path, rep
     result
 }
 
-fn run_separator(python: &Path, src: &Path, model: Model, dir: &Path, report: &dyn Fn(u8)) -> Result<(), String> {
+fn run_separator(python: &Path, src: &Path, dir: &Path, report: &dyn Fn(u8)) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let script = cache_dir().join("separate.py");
     crate::state::write_atomic(&script, SEPARATE_PY.as_bytes()).map_err(|e| e.to_string())?;
-    // at a lower priority, so the player and the UI keep up while every core works; the long fine one lowest.
+    // at a lower priority, so the player and the UI keep up while every core works.
     let mut child = Command::new("nice")
-        .args(["-n", if model == Model::Fine { "19" } else { "10" }])
+        .args(["-n", "10"])
         .arg(python)
         .arg("-I")
         .arg(&script)
         .arg(src)
         .arg(dir)
-        .arg(model.arg())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

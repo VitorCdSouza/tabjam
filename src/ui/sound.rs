@@ -607,16 +607,6 @@ impl App {
                 Some(*percent),
                 "Só na primeira vez; depois fica guardado. Enquanto isso, a gravação toca inteira.",
             ),
-            Progress::Refining(percent) => {
-                ready = true;
-                busy_card(
-                    ui,
-                    "Melhorando a separação…",
-                    Some(*percent),
-                    "Com um modelo mais limpo entre guitarra e baixo; leva uns 15 minutos por música, só na primeira vez. Os instrumentos já funcionam enquanto isso.",
-                );
-                ui.add_space(16.0);
-            }
             Progress::Ready => {
                 ready = true;
             }

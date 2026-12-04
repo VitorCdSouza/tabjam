@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Installs what the "Original" sound source uses: yt-dlp, which downloads the
-# song's audio from YouTube, and the two instrument separators (six parts:
-# drums, bass, other, vocals, guitar, piano), Demucs' htdemucs_6s for a quick
-# first pass and BS-RoFormer SW (bs-roformer-infer) for a cleaner one, with a
+# song's audio from YouTube, and the instrument separator, Demucs
+# (htdemucs_6s, six parts: drums, bass, other, vocals, guitar, piano) with a
 # CPU build of PyTorch, in a virtual environment of its own under
 # ~/.local/share/tabjam/demucs, where TabJam looks for it. Run it again to
 # update. Remove that folder to uninstall.
@@ -23,11 +22,9 @@ pip=("$venv/bin/python" -m pip install --quiet --upgrade)
 "${pip[@]}" torch --index-url https://download.pytorch.org/whl/cpu
 "${pip[@]}" numpy einops julius pyyaml tqdm dora-search
 "${pip[@]}" --no-deps demucs openunmix
-"${pip[@]}" yt-dlp bs-roformer-infer
+"${pip[@]}" yt-dlp
 
-# the models' weights come down on the first separation; fetching them here
-# makes that one as quick as the rest. BS-RoFormer's (about 700 MB) go to
-# ~/.cache/bs-roformer-infer.
+# the model's weights come down on the first separation; fetching them here
+# makes that one as quick as the rest.
 "$venv/bin/python" -c "from demucs.pretrained import get_model; get_model('htdemucs_6s')"
-"$venv/bin/python" -c "from bs_roformer.download import ensure_model_assets; ensure_model_assets('roformer-model-bs-roformer-sw-by-jarredou')"
-echo "Separators installed in $venv"
+echo "Demucs installed in $venv"

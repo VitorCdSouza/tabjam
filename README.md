@@ -61,19 +61,13 @@ The "Original" sound source (the song's own recording: a file of the user's,
 or the audio of a YouTube video picked from a search for the song, downloaded
 with `yt-dlp` into `~/.cache/tabjam/youtube/<id>.<ext>`) reads the file with
 `ffmpeg` and
-separates its instruments (guitar, bass, drums, vocals, piano, other) twice:
-first with Demucs (`htdemucs_6s`, about 0.7 s per second of music on this
-machine's 28 threads), whose guitar and bass leak into each other some, then
-with BS-RoFormer SW (jarredou's, CC-BY-NC-SA, through `bs-roformer-infer`,
-about 3 s per second of music on this machine's 14 cores, at `nice 19`, one
-song at a time), whose parts replace the first ones when they are in.
-`tools/install-demucs.sh` puts both, their weights and a CPU build of PyTorch
-in `~/.local/share/tabjam/demucs` (about 1 GB, plus 700 MB of BS-RoFormer
-weights in `~/.cache/bs-roformer-infer`), where TabJam looks for them
-(`TABJAM_PYTHON` names another Python). The separations run
-`tools/separate.py`, built into the binary, and are kept in
-`~/.cache/tabjam/stems/<sha256>/` and its `fine/`. Without the separators the
-recording plays whole; without BS-RoFormer, the Demucs parts stay. The same script
+separates its instruments with Demucs (`htdemucs_6s`: guitar, bass, drums,
+vocals, piano, other). `tools/install-demucs.sh` puts Demucs and a CPU build of
+PyTorch in `~/.local/share/tabjam/demucs` (about 1 GB), where TabJam looks for
+it (`TABJAM_PYTHON` names another Python). The separation runs
+`tools/separate.py`, built into the binary, takes about 0.7 s per second of
+music on this machine's 28 threads, and is kept in `~/.cache/tabjam/stems/` by
+the file's SHA-256. Without Demucs the recording plays whole. The same script
 installs `yt-dlp` in that environment (`TABJAM_YTDLP` names another one; the
 PATH's is the last resort); YouTube's player is read with `node` when it is on
 the PATH.
