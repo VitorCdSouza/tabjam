@@ -40,6 +40,8 @@ and an open TabJam keeps running until it is closed.
 `--snapshot <png>` renders the window itself to `<png>-1..3.png`, 150 ms apart,
 7 s after it opens, then closes it: a look at the UI that cannot catch other
 windows the way a screen capture can.
+`TABJAM_SNAPSHOT_MS` moves the first shot, and `TABJAM_CLICKS="x,y@ms;…"`
+clicks at those window points and times first, to see what a click does.
 
 `--selftest` loads a song from Songsterr and builds its score, timeline and
 MIDI, checks the chord shapes, runs the pitch detector on synthetic strings and

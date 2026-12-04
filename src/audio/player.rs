@@ -824,4 +824,23 @@ mod tests {
         // 100 ms into the song is 90 ms into the recording: frame 3969.
         assert!((out[0] * 32768.0 - 3969.0).abs() < 1.0, "{}", out[0] * 32768.0);
     }
+
+    // with a sync map, the recording plays where the map puts the song: 2 s into the song, 1 s later, is frame 132300.
+    #[test]
+    fn recording_follows_the_sync_map() {
+        let frames = RATE as usize * 5;
+        let pcm: Vec<i16> = (0..frames).flat_map(|n| [(n / 10) as i16, (n / 10) as i16]).collect();
+        let mut s = state(vec![], 1.0);
+        s.recording = Some(Arc::new(Recording { frames, parts: vec![(None, pcm)] }));
+        s.sound.source = SoundSource::Original;
+        s.source = SoundSource::Original;
+        s.sound.music = 1.0;
+        s.sound.warp = Some(Arc::new(Warp::new(vec![(0.0, 1000.0), (4000.0, 5000.0)])));
+        s.update_gains();
+        s.place(2000.0);
+        let mut out = vec![0.0; 2 * 4096];
+        s.fill(&mut out);
+        let mid = out[2 * 2048] * 32768.0;
+        assert!((mid - (132300.0 + 2048.0) / 10.0).abs() < 400.0, "{mid}");
+    }
 }

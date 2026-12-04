@@ -270,12 +270,16 @@ pub struct App {
     scroll_anim: Option<(f32, f32, Instant)>,
     scroll_now: f32,
     session_saved: Instant,
+    // `TABJAM_CLICKS`, with `--snapshot`: clicks to make at set times, for a look at what they do.
+    clicks: Vec<(Duration, egui::Pos2)>,
+    clicked: Option<egui::Pos2>,
 }
 
 impl App {
     fn new(egui: egui::Context, mut args: Vec<String>) -> App {
-        // `--snapshot <png>` saves the window as drawn, three times 150 ms apart, 7 s in, then closes it: a look at the
-        // UI without a screen capture that could catch other windows.
+        // `--snapshot <png>` saves the window as drawn, three times 150 ms apart, 7 s in (`TABJAM_SNAPSHOT_MS` sets
+        // when), then closes it: a look at the UI without a screen capture that could catch other windows.
+        // `TABJAM_CLICKS="x,y@ms;…"` clicks there at those times first.
         let mut snapshot = None;
         if let Some(at) = args.iter().position(|a| a == "--snapshot")
             && at + 1 < args.len()
@@ -286,6 +290,19 @@ impl App {
         let (player, player_error) = match Player::open() {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e)),
+        };
+        let clicks: Vec<(Duration, egui::Pos2)> = if snapshot.is_some() {
+            std::env::var("TABJAM_CLICKS")
+                .unwrap_or_default()
+                .split(';')
+                .filter_map(|c| {
+                    let (at, ms) = c.split_once('@')?;
+                    let (x, y) = at.split_once(',')?;
+                    Some((Duration::from_millis(ms.trim().parse().ok()?), egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?)))
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
         let mut app = App {
             egui: egui.clone(),
@@ -342,6 +359,8 @@ impl App {
             scroll_anim: None,
             scroll_now: 0.0,
             session_saved: Instant::now(),
+            clicks: Vec::new(),
+            clicked: None,
             zoom: Zoom::load().unwrap_or(1.0).clamp(*ZOOM.start(), *ZOOM.end()),
         };
         if let Some(e) = player_error {
@@ -371,6 +390,7 @@ impl App {
         }
         // the sound popover open from the start, for a look at it with `--snapshot`.
         app.sound_ui.open = args.iter().any(|a| a == "--sound");
+        app.clicks = clicks;
         if args.iter().any(|a| a == "--pedal") {
             app.show_pedal(true);
         }
@@ -1288,6 +1308,22 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let Some((_, start, ..)) = &self.snapshot else { return };
+        let pressed = |pos, down| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        if let Some(pos) = self.clicked.take() {
+            raw.events.push(pressed(pos, false));
+        } else if self.clicks.first().is_some_and(|c| start.elapsed() >= c.0) {
+            let (_, pos) = self.clicks.remove(0);
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(pressed(pos, true));
+            self.clicked = Some(pos);
+        }
+        if !self.clicks.is_empty() || self.clicked.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // a pedal plugged in while the app runs: its input is looked for every couple of seconds.
         if self.devices_at.elapsed() > Duration::from_secs(2) {
@@ -1426,7 +1462,8 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        let due = Duration::from_millis(7000 + 150 * *asked as u64);
+        let first = std::env::var("TABJAM_SNAPSHOT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(7000u64);
+        let due = Duration::from_millis(first + 150 * *asked as u64);
         if *asked < 3 && start.elapsed() >= due {
             *asked += 1;
             let n = *asked;
