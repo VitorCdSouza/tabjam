@@ -1,32 +1,49 @@
-//! The Tank-G panel: the sounding preset with its six blocks, edited live, and the preset operations of the vendor
-//! editor (save, save to, swap, bypass, backup and restore), and "tuning automático".
+//! The Tank-G panel's logic (docs/ui-handoff.md §7, §7.1) and "tuning automático" (§4.1): the worker that owns the
+//! pedal, what the panel and the top bar's chip show, and the active song tab's tone in 9D. The drawing is in
+//! pedal_view.rs.
 //!
 //! The pedal answers one request at a time and a request may wait a second for its reply, so a worker thread owns
 //! the pedal and runs the panel's operations in order; the panel and the worker share what the panel shows. The
-//! pedal sends nothing on its own, so while the panel is open it polls once a second: the active preset register for
-//! footswitch changes and bypass, and the live block for knobs turned in LIVE mode.
+//! pedal sends nothing on its own, so while the panel is open or the tuning is on it polls once a second: the active
+//! preset register for footswitch changes and bypass, and the live block for knobs turned in LIVE mode.
+//!
+//! The tuning is reconciled by the worker after every job: while it is on, the song is stopped, the pedal is not in
+//! bypass and the active tab's tone is known, 9D holds that tone and sounds. A tone travels paired with the request
+//! it was made for and is written only while that request is still the active one, and each level-matching step
+//! carries the key of the tone it measured, so nothing that belongs to a tab in the back reaches 9D or its volume.
+//! Nothing automatic writes any preset but 9D.
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Ui, vec2};
+use eframe::egui;
 
-use super::theme::{self, BRASS, COPPER, FAINT, INK, ROW, RUST, SUBTLE, bold, mono};
+use super::{Toast, ToastAction, ToastKind};
 use crate::audio::input::LevelMeter;
 use crate::pedal::loudness::{self, Loudness, next_volume};
-use crate::pedal::preset::{self, BLOCKS, Block, Control, Preset};
+use crate::pedal::preset::{self, Block, Control, Preset};
 use crate::pedal::rawmidi::{AlsaRawMidi, PedalPort};
 use crate::pedal::sim::SimulatedTankG;
 use crate::pedal::tankg::{self, PRESET_COUNT, PedalError, PedalResult, TankG, decode_register, from_table};
 use crate::pedal::tone::{ToneAdvice, ToneAdvisor, ToneRequest, ToneSlotState};
 
-pub const WIDTH: f32 = 352.0;
-// "tuning automático" keeps each song's tone in 9D.
-const TONE_SLOT: usize = PRESET_COUNT - 1;
+#[path = "pedal_view.rs"]
+mod view;
+
+#[cfg(test)]
+#[path = "pedal_tests.rs"]
+mod tests;
+
+/// "tuning automático" keeps the active tab's tone in 9D; nothing else writes there, and nothing automatic writes
+/// anywhere else.
+pub const TONE_SLOT: usize = PRESET_COUNT - 1;
+
 // the threshold and IR a block gets when switched on without a remembered value.
 fn on_default(offset: usize) -> Option<u8> {
     match offset {
@@ -37,9 +54,28 @@ fn on_default(offset: usize) -> Option<u8> {
 }
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
+type PortOpener = Arc<dyn Fn() -> Option<Box<dyn PedalPort>> + Send + Sync>;
+
+/// What the worker tells the window, as toasts.
+enum Event {
+    /// The tone of `request` is in 9D and sounds; `volume_known`: it got the volume it matched at before.
+    ToneIn { request: ToneRequest, volume_known: bool },
+    Info(String, String),
+    Done(String, String),
+    Failed(String, String),
+}
+
+/// A backup picked for "Restaurar", waiting for the inline confirmation: its file name, its bytes and the presets
+/// that differ from the pedal's (9D left out).
+pub struct RestoreOffer {
+    pub name: String,
+    pub backup: Vec<u8>,
+    pub slots: Vec<usize>,
+}
 
 /// What the panel shows and the worker keeps up to date.
 pub struct Shared {
+    /// Firmware version and port name.
     pub connected: Option<(String, String)>,
     pub connecting: bool,
     pub table: Option<Vec<u8>>,
@@ -47,42 +83,97 @@ pub struct Shared {
     pub register: Option<Vec<u8>>,
     pub sounding: Option<usize>,
     pub bypassed: bool,
-    pub bank: usize,
     pub busy: bool,
     pub sending: bool,
     pub knobs_pending: bool,
     pub last_edit: Instant,
     backed_up: bool,
-    pub status: (String, bool),
-    pub confirm: Option<(String, Job)>,
     pub tone_slot: ToneSlotState,
-    tone_slot_pending: bool,
-    pub tone: Option<ToneAdvice>,
-    pub tone_request: Option<ToneRequest>,
-    pub matching: bool,
+    /// The active song tab's request; None: no song, or a track the pedal does not play.
+    pub active: Option<ToneRequest>,
+    /// The active request's tone, once known. The pair is what gets written, and only while its request is `active`.
+    tone: Option<(ToneRequest, ToneAdvice)>,
+    /// The song stops (or counts in): tones wait (§4.1 step 5).
+    pub audio_playing: bool,
+    /// Whose tone 9D holds and sounds, as the app last wrote it, and the live block it left there. A preset loaded
+    /// by hand, knobs moved on the pedal or a reconnection clear it, and the tone is written again.
+    pub in_9d: Option<ToneRequest>,
+    tone_live: Option<Preset>,
+    // a write that failed is not retried in a loop: only after the next event (a new tab, the flag, a retry).
+    tone_blocked: Option<String>,
+    // the matched volume of 9D is remembered but not stored yet: storing reloads 9D, which waits for the song to stop.
+    volume_unsaved: bool,
+    /// The key of the tone whose volume the level matching is moving.
+    pub matching: Option<String>,
+    /// The tuning card's line: the level matching's progress.
+    pub note: String,
+    pub restore: Option<RestoreOffer>,
+    events: Vec<Event>,
     remembered: HashMap<usize, u8>,
     queued: usize,
 }
 
 impl Shared {
-    fn status(&mut self, text: impl Into<String>, error: bool) {
-        self.status = (text.into(), error);
+    fn new(tone_slot: ToneSlotState) -> Shared {
+        Shared {
+            connected: None,
+            connecting: false,
+            table: None,
+            live: None,
+            register: None,
+            sounding: None,
+            bypassed: false,
+            busy: false,
+            sending: false,
+            knobs_pending: false,
+            last_edit: Instant::now() - Duration::from_secs(10),
+            backed_up: false,
+            tone_slot,
+            active: None,
+            tone: None,
+            audio_playing: false,
+            in_9d: None,
+            tone_live: None,
+            tone_blocked: None,
+            volume_unsaved: false,
+            matching: None,
+            note: String::new(),
+            restore: None,
+            events: vec![],
+            remembered: HashMap::new(),
+            queued: 0,
+        }
     }
 
-    fn dirty(&self) -> bool {
+    /// The sounding preset differs from what is stored. 9D never does: its knobs are the tuning's (§7.1).
+    pub fn dirty(&self) -> bool {
         match (&self.table, &self.live, self.sounding) {
-            (Some(t), Some(live), Some(s)) => from_table(t, s) != *live,
+            (Some(_), _, Some(TONE_SLOT)) => false,
+            (Some(t), Some(live), Some(s)) => !self.bypassed && from_table(t, s) != *live,
             _ => false,
         }
     }
 
-    fn can_edit(&self) -> bool {
+    pub fn can_edit(&self) -> bool {
         self.connected.is_some() && !self.busy && self.sounding.is_some()
     }
 
-    // in bypass only Bypass and the preset buttons work: the pedal reads the live block as zeros.
-    fn can_edit_preset(&self) -> bool {
-        self.can_edit() && !self.bypassed
+    /// Knobs and switches: not in bypass (the pedal reads the live block as zeros) and never on 9D.
+    pub fn can_edit_preset(&self) -> bool {
+        self.can_edit() && !self.bypassed && self.sounding != Some(TONE_SLOT)
+    }
+
+    /// 9D sounds with the tuning on: the chip's "timbre da aba".
+    pub fn auto_sounding(&self) -> bool {
+        self.tone_slot.auto && self.sounding == Some(TONE_SLOT) && !self.bypassed
+    }
+
+    fn failed(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.events.push(Event::Failed(title.into(), detail.into()));
+    }
+
+    fn done(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.events.push(Event::Done(title.into(), detail.into()));
     }
 
     // which stored preset is sounding: the register's bank and letter, else the one stored preset equal to the live
@@ -104,7 +195,7 @@ impl Shared {
 pub struct Worker {
     pedal: Option<TankG>,
     sh: Arc<Mutex<Shared>>,
-    open_port: Arc<dyn Fn() -> Option<Box<dyn PedalPort>> + Send + Sync>,
+    open_port: PortOpener,
     backup_dir: PathBuf,
     tone_slot_path: PathBuf,
     meter_on: Arc<AtomicBool>,
@@ -117,6 +208,12 @@ impl Worker {
 
     fn pedal(&mut self) -> PedalResult<&mut TankG> {
         self.pedal.as_mut().ok_or_else(|| PedalError::Lost("desconectada".into()))
+    }
+
+    // after every job: the panel mirrors the client, and the tuning gets its chance.
+    fn after_job(&mut self) {
+        self.mirror();
+        self.sync_tone();
     }
 
     // the client's idea of the sounding preset, mirrored for the panel.
@@ -137,7 +234,7 @@ impl Worker {
         let result = (|| -> PedalResult<()> {
             let Some(port) = (self.open_port)() else {
                 if !quiet {
-                    self.sh().status("Tank-G não encontrada. Se ela está passada para a VM win11, devolva-a ao Linux.", true);
+                    self.sh().failed("Tank-G não encontrada", "Se ela está passada para a VM win11, devolva-a ao Linux.");
                 }
                 return Ok(());
             };
@@ -157,10 +254,9 @@ impl Worker {
             sh.live = live;
             sh.register = Some(register);
             sh.sounding = pedal.sounding;
-            if let Some(s) = pedal.sounding {
-                sh.bank = s / 4 + 1;
-            }
-            sh.status("conectada", false);
+            // what 9D holds is not known any more: the tuning checks it again.
+            sh.in_9d = None;
+            sh.tone_blocked = None;
             drop(sh);
             self.pedal = Some(pedal);
             Ok(())
@@ -168,11 +264,10 @@ impl Worker {
         if let Err(e) = result {
             self.disconnect();
             if !quiet {
-                self.sh().status(format!("não conectou: {e}"), true);
+                self.sh().failed("A pedaleira não conectou", e.to_string());
             }
         }
         self.sh().connecting = false;
-        self.sync_tone_slot();
     }
 
     fn disconnect(&mut self) {
@@ -184,21 +279,28 @@ impl Worker {
         sh.register = None;
         sh.sounding = None;
         sh.bypassed = false;
-        sh.confirm = None;
+        sh.in_9d = None;
+        sh.tone_live = None;
+        sh.matching = None;
+        sh.restore = None;
     }
 
     fn lost(&mut self, e: &PedalError) {
         if let PedalError::Lost(why) = e {
             self.disconnect();
-            self.sh().status(format!("perdeu a pedaleira: {why}"), true);
+            self.sh().failed("Perdeu a pedaleira", why.clone());
         } else {
-            self.sh().status(e.to_string(), true);
+            self.sh().failed("A pedaleira recusou", e.to_string());
         }
     }
 
     fn quiet_since_edit(&self) -> bool {
         let sh = self.sh();
         !sh.busy && !sh.sending && sh.last_edit.elapsed() >= Duration::from_millis(1500)
+    }
+
+    fn save_flag(&self, sh: &Shared) {
+        sh.tone_slot.save(&self.tone_slot_path);
     }
 
     fn poll(&mut self) {
@@ -228,17 +330,37 @@ impl Worker {
                 } else {
                     previous
                 };
+                // a preset chosen on the pedal works as one chosen in the grid (§4.1 step 6): 9D turns the tuning
+                // on, any other preset turns it off.
+                if let Some(s) = sounding.filter(|&s| Some(s) != previous && !bypassed) {
+                    if s == TONE_SLOT && !sh.tone_slot.auto {
+                        sh.tone_slot.auto = true;
+                        if let Some(p) = previous.filter(|&p| p != TONE_SLOT) {
+                            sh.tone_slot.back = Some(p);
+                        }
+                        self.save_flag(&sh);
+                        sh.events.push(Event::Info("Tuning automático ligado".into(), "O pedal foi para o 9D.".into()));
+                    } else if s != TONE_SLOT && sh.tone_slot.auto {
+                        sh.tone_slot.auto = false;
+                        sh.matching = None;
+                        self.save_flag(&sh);
+                        let detail = format!("O pedal foi para o {}.", preset::name(s));
+                        sh.events.push(Event::Info("Tuning automático desligado".into(), detail));
+                    }
+                }
                 drop(sh);
                 let pedal = self.pedal()?;
                 pedal.bypassed = bypassed;
                 pedal.sounding = sounding;
                 sh = self.sh();
                 sh.sounding = sounding;
-                if let Some(s) = sounding {
-                    sh.bank = s / 4 + 1;
-                }
             }
             if let Some(l) = live {
+                // knobs moved on the pedal while 9D plays the tab's tone: the tone is written again (§7.1).
+                if sh.auto_sounding() && sh.in_9d.is_some() && sh.tone_live.as_ref() != Some(&l) {
+                    sh.in_9d = None;
+                    sh.matching = None;
+                }
                 sh.live = Some(l);
             }
             Ok(())
@@ -248,20 +370,20 @@ impl Worker {
         }
     }
 
-    // one pedal operation with the panel locked; a lost pedal disconnects.
-    fn run(&mut self, op: impl FnOnce(&mut Worker) -> PedalResult<()>) {
+    // one pedal operation with the panel locked; a lost pedal disconnects. False when it failed.
+    fn run(&mut self, op: impl FnOnce(&mut Worker) -> PedalResult<()>) -> bool {
         if self.pedal.is_none() || self.sh().busy {
-            return;
+            return false;
         }
         self.sh().busy = true;
         let result = op(self);
         self.mirror();
+        let ok = result.is_ok();
         if let Err(e) = result {
             self.lost(&e);
         }
         self.sh().busy = false;
-        // a tone that arrived while the panel was busy goes to 9D now.
-        self.sync_tone_slot();
+        ok
     }
 
     fn load(&mut self, slot: usize) -> PedalResult<()> {
@@ -273,8 +395,17 @@ impl Worker {
         sh.bypassed = false;
         sh.live = Some(live);
         sh.register = Some(register);
-        sh.bank = slot / 4 + 1;
-        sh.status(format!("{} carregado", preset::name(slot)), false);
+        Ok(())
+    }
+
+    // the tuning went off: back to the preset that sounded before 9D took over, if 9D is still the one sounding.
+    fn tone_off(&mut self) -> PedalResult<()> {
+        let back = self.sh().tone_slot.back.filter(|&b| b != TONE_SLOT);
+        if let Some(back) = back
+            && self.pedal()?.sounding == Some(TONE_SLOT)
+        {
+            self.load(back)?;
+        }
         Ok(())
     }
 
@@ -293,7 +424,6 @@ impl Worker {
         let mut sh = self.sh();
         sh.bypassed = on;
         sh.register = Some(register);
-        sh.status(if on { "bypass ligado" } else { "bypass desligado" }, false);
         Ok(())
     }
 
@@ -317,44 +447,46 @@ impl Worker {
         let table = pedal.read_table()?;
         let live = pedal.read_live()?;
         let register = pedal.read_register()?;
-        let sounding = pedal.sounding;
         let mut sh = self.sh();
         sh.table = Some(table);
         sh.live = Some(live);
         sh.register = Some(register);
         sh.bypassed = false;
-        if let Some(s) = sounding {
-            sh.bank = s / 4 + 1;
-        }
         Ok(())
     }
 
+    // the sounding sound stored in `slot`, by the user's hand: "Salvar em 1A", "Salvar 1A em 2C". Never 9D.
     fn save_live_to(&mut self, slot: usize) -> PedalResult<()> {
+        if slot == TONE_SLOT {
+            return Err(PedalError::Refused("o 9D é do tuning automático".into()));
+        }
         let live = self.sh().live.clone().ok_or_else(|| PedalError::Refused("nada para gravar".into()))?;
         self.backup_once()?;
         self.pedal()?.save(slot, &live)?;
         self.after_store()
     }
 
-    fn swap(&mut self, a: usize, b: usize) -> PedalResult<()> {
-        self.backup_once()?;
-        let pedal = self.pedal()?;
-        let first = pedal.read_slot(a)?;
-        let second = pedal.read_slot(b)?;
-        pedal.store(b, &first)?;
-        pedal.store(a, &second)?;
-        pedal.commit()?;
-        // the sound that was playing now lives in the other slot; follow it, as the editor does.
-        pedal.load(b)?;
-        self.after_store()?;
-        self.sh().status(format!("{} e {} trocados", preset::name(a), preset::name(b)), false);
+    // "Copiar 9D para 2C" (§7.1): 9D's sound becomes a common preset, which then sounds, and the tuning goes off.
+    fn copy_tone_slot(&mut self, target: usize) -> PedalResult<()> {
+        if self.pedal()?.sounding != Some(TONE_SLOT) {
+            return Err(PedalError::Refused("o 9D não está tocando".into()));
+        }
+        {
+            let mut sh = self.sh();
+            sh.tone_slot.auto = false;
+            sh.matching = None;
+            self.save_flag(&sh);
+        }
+        self.save_live_to(target)?;
+        self.sh().done(format!("9D copiado para o {}", preset::name(target)), "O tuning automático foi desligado.");
         Ok(())
     }
 
     fn restore(&mut self, backup: Vec<u8>, slots: Vec<usize>) -> PedalResult<()> {
+        // 9D is the tuning's: it is written again the next time the tuning is on (§7.1).
+        let slots: Vec<usize> = slots.into_iter().filter(|&s| s != TONE_SLOT).collect();
         self.backup_once()?;
-        for (i, &s) in slots.iter().enumerate() {
-            self.sh().status(format!("restaurando {}/{}…", i + 1, slots.len()), false);
+        for &s in &slots {
             self.pedal()?.store(s, &from_table(&backup, s))?;
         }
         let pedal = self.pedal()?;
@@ -364,7 +496,7 @@ impl Worker {
             pedal.load(s)?;
         }
         self.after_store()?;
-        self.sh().status(format!("{} presets restaurados", slots.len()), false);
+        self.sh().done(format!("{} presets restaurados", slots.len()), "");
         Ok(())
     }
 
@@ -383,7 +515,10 @@ impl Worker {
                 sh.sending = true;
                 sh.live.clone()
             };
-            let Some(live) = live else { continue };
+            // 9D's knobs are the tuning's, never the panel's.
+            let Some(live) = live.filter(|_| self.pedal.as_ref().is_some_and(|p| p.sounding != Some(TONE_SLOT))) else {
+                continue;
+            };
             if let Err(e) = self.pedal.as_mut().unwrap().write_knobs(&live) {
                 self.sh().sending = false;
                 self.lost(&e);
@@ -393,6 +528,9 @@ impl Worker {
     }
 
     fn set_switch(&mut self, offset: usize, on: bool) {
+        if self.pedal.as_ref().is_some_and(|p| p.sounding == Some(TONE_SLOT)) {
+            return;
+        }
         let result = self.pedal().and_then(|p| p.set_switch(offset, on));
         self.sh().last_edit = Instant::now();
         if let Err(e) = result {
@@ -400,95 +538,67 @@ impl Worker {
         }
     }
 
-    // ------------------------------------------------------------------ suggested tone
+    // ------------------------------------------------------------------ tuning automático
 
-    fn sync_tone_slot(&mut self) {
-        {
+    // the reconciler: the active tab's tone into 9D when the tuning is on, the song is stopped, the pedal is not in
+    // bypass and the tone is known, unless 9D already holds it and sounds.
+    fn sync_tone(&mut self) {
+        let todo = {
             let sh = self.sh();
-            if !sh.tone_slot_pending || !sh.tone_slot.auto || sh.tone.is_none() || sh.table.is_none() || sh.busy || self.pedal.is_none() {
+            if self.pedal.is_none() || sh.table.is_none() || sh.busy || !sh.tone_slot.auto || sh.audio_playing || sh.bypassed {
                 return;
             }
-        }
-        self.sh().tone_slot_pending = false;
-        self.run(Worker::tone_to_slot);
-    }
-
-    // stores the tone in 9D over 9D's own bytes 18–20, then loads 9D.
-    fn tone_to_slot(&mut self) -> PedalResult<()> {
-        let (tone, request, table) = {
-            let sh = self.sh();
-            (sh.tone.clone(), sh.tone_request.clone(), sh.table.clone())
-        };
-        let (Some(tone), Some(table)) = (tone, table) else { return Ok(()) };
-        let sounding = self.pedal()?.sounding;
-        let bypassed = self.pedal()?.bypassed;
-        {
-            let mut sh = self.sh();
-            if let Some(s) = sounding
-                && s != TONE_SLOT
-                && sh.tone_slot.back != Some(s)
-            {
-                sh.tone_slot.back = Some(s);
-                sh.tone_slot.reference = None;
-                sh.tone_slot.save(&self.tone_slot_path);
+            match (&sh.tone, &sh.active) {
+                (Some((request, tone)), Some(active))
+                    if request == active
+                        && sh.tone_blocked.as_ref() != Some(&request.key())
+                        && (sh.in_9d.as_ref() != Some(request) || sh.sounding != Some(TONE_SLOT))
+                        // a preset the poll cannot name (BANK± browsing) is not a reason to pull the pedal back.
+                        && !(sh.sounding.is_none() && sh.in_9d.as_ref() == Some(request)) =>
+                {
+                    Some((request.clone(), tone.clone()))
+                }
+                _ => None,
             }
+        };
+        let Some((request, tone)) = todo else {
+            self.tone_in_place();
+            return;
+        };
+        let key = request.key();
+        if !self.run(move |w| w.write_tone(request, tone)) {
+            self.sh().tone_blocked = Some(key);
         }
-        let stored = from_table(&table, TONE_SLOT);
-        let mut target = tone.apply_to(&stored);
-        let volume = preset::volume();
-        // the volume the song matched at before, else 6 dB under Claude's: the matching raises it as the player plays,
-        // rather than 9D starting loud.
-        let known = request.as_ref().and_then(|r| self.sh().tone_slot.volumes.as_ref()?.get(&r.key()).copied()).filter(|v| *v > 0);
-        if let Some(v) = known {
-            target[volume.offset] = volume.stored(v);
-        } else if self.meter_on.load(Ordering::Relaxed) {
-            target[volume.offset] = volume.stored(next_volume(volume.shown(&target), 6.0));
-        }
-        self.sh().matching = true;
-        if stored != target {
-            self.backup_once()?;
-            self.pedal()?.save(TONE_SLOT, &target)?;
-        } else if sounding != Some(TONE_SLOT) || bypassed {
-            self.pedal()?.load(TONE_SLOT)?;
-        } else {
-            return Ok(());
-        }
-        self.after_store()?;
-        let song = request.map(|r| r.title).unwrap_or_default();
-        self.sh().status(format!("{}: tom de {song}", preset::name(TONE_SLOT)), false);
-        Ok(())
     }
 
-    // one step of the matching, on the live block, and only while 9D still sounds.
-    fn set_tone_volume(&mut self, volume: i32, off: f64, back: String) -> PedalResult<()> {
-        let pedal = self.pedal()?;
-        if decode_register(&pedal.read_register()?).and_then(|r| r.slot) != Some(TONE_SLOT) {
-            return Ok(());
-        }
-        let Some(mut live) = self.sh().live.clone() else { return Ok(()) };
-        live[preset::volume().offset] = preset::volume().stored(volume);
-        self.pedal()?.write_knobs(&live)?;
-        let mut sh = self.sh();
-        sh.live = Some(live);
-        sh.status(format!("{} {off:+.1} dB do {back}: volume {volume}", preset::name(TONE_SLOT)), false);
-        Ok(())
-    }
-
-    // matched (or the knob is at its end): 9D keeps the volume, stored in 9D and remembered for the song.
-    fn keep_tone_volume(&mut self, back: String) -> PedalResult<()> {
-        let vol = preset::volume();
-        let (live, table, request) = {
+    // 9D already holds and sounds the active tab's tone: the matching picks up again if this tab's volume was never
+    // found (it stops on a switch to another tab), and a volume found while the song played is stored now.
+    fn tone_in_place(&mut self) {
+        let store = {
             let mut sh = self.sh();
-            sh.matching = false;
-            (sh.live.clone(), sh.table.clone(), sh.tone_request.clone())
+            let Some(active) = sh.active.clone() else { return };
+            if sh.in_9d.as_ref() != Some(&active) || sh.sounding != Some(TONE_SLOT) || sh.audio_playing || sh.busy {
+                return;
+            }
+            let known = sh.tone_slot.volumes.as_ref().is_some_and(|v| v.contains_key(&active.key()));
+            if sh.matching.is_none() && !known && self.meter_on.load(Ordering::Relaxed) {
+                sh.matching = Some(active.key());
+            }
+            std::mem::take(&mut sh.volume_unsaved)
+        };
+        if store {
+            self.run(Worker::store_tone_volume);
+        }
+    }
+
+    // the live volume of 9D into the stored 9D, while 9D sounds.
+    fn store_tone_volume(&mut self) -> PedalResult<()> {
+        let vol = preset::volume();
+        let (live, table) = {
+            let sh = self.sh();
+            (sh.live.clone(), sh.table.clone())
         };
         let (Some(live), Some(table)) = (live, table) else { return Ok(()) };
-        let volume = vol.shown(&live);
-        if let Some(r) = request {
-            let mut sh = self.sh();
-            sh.tone_slot.volumes.get_or_insert_default().insert(r.key(), volume);
-            sh.tone_slot.save(&self.tone_slot_path);
-        }
         let stored = from_table(&table, TONE_SLOT);
         if stored[vol.offset] != live[vol.offset]
             && decode_register(&self.pedal()?.read_register()?).and_then(|r| r.slot) == Some(TONE_SLOT)
@@ -498,75 +608,261 @@ impl Worker {
             self.backup_once()?;
             self.pedal()?.save(TONE_SLOT, &target)?;
             self.after_store()?;
+            let mut sh = self.sh();
+            sh.tone_live = sh.live.clone();
         }
-        self.sh().status(format!("{}: volume {volume}, no nível do {back}", preset::name(TONE_SLOT)), false);
         Ok(())
+    }
+
+    // stores `tone` in 9D over 9D's own bytes 18–20 and loads 9D, if `request` is still the active tab's.
+    fn write_tone(&mut self, request: ToneRequest, tone: ToneAdvice) -> PedalResult<()> {
+        let (table, live, known) = {
+            let sh = self.sh();
+            // checked again here, in the job, not only where it was queued: the tab may have changed since.
+            if sh.active.as_ref() != Some(&request) || !sh.tone_slot.auto || sh.audio_playing {
+                return Ok(());
+            }
+            let known = sh.tone_slot.volumes.as_ref().and_then(|v| v.get(&request.key()).copied()).filter(|v| *v > 0);
+            (sh.table.clone(), sh.live.clone(), known)
+        };
+        let Some(table) = table else { return Ok(()) };
+        let (sounding, bypassed) = {
+            let pedal = self.pedal()?;
+            (pedal.sounding, pedal.bypassed)
+        };
+        if let Some(s) = sounding.filter(|&s| s != TONE_SLOT) {
+            let mut sh = self.sh();
+            if sh.tone_slot.back != Some(s) {
+                sh.tone_slot.back = Some(s);
+                sh.tone_slot.reference = None;
+                self.save_flag(&sh);
+            }
+        }
+        let stored = from_table(&table, TONE_SLOT);
+        let mut target = tone.apply_to(&stored);
+        let volume = preset::volume();
+        // the volume the song matched at before, else 6 dB under Claude's: the matching raises it as the player plays,
+        // rather than 9D starting loud.
+        let metering = self.meter_on.load(Ordering::Relaxed);
+        if let Some(v) = known {
+            target[volume.offset] = volume.stored(v);
+        } else if metering {
+            target[volume.offset] = volume.stored(next_volume(volume.shown(&target), 6.0));
+        }
+        // looked at again just before the pedal is touched: a tab switch or play may have come in the meantime.
+        {
+            let sh = self.sh();
+            if sh.active.as_ref() != Some(&request) || sh.audio_playing {
+                return Ok(());
+            }
+        }
+        if stored != target {
+            self.backup_once()?;
+            // the one automatic write to the stored presets, and it is always 9D.
+            self.pedal()?.save(TONE_SLOT, &target)?;
+        } else if sounding != Some(TONE_SLOT) || bypassed || live.as_ref() != Some(&target) {
+            self.pedal()?.load(TONE_SLOT)?;
+        } else {
+            let mut sh = self.sh();
+            sh.in_9d = Some(request);
+            sh.tone_live = live;
+            return Ok(());
+        }
+        self.after_store()?;
+        let mut sh = self.sh();
+        sh.tone_live = sh.live.clone();
+        // a volume of the tone before that waited to be stored is gone with it; it is remembered per tab anyway.
+        sh.volume_unsaved = false;
+        sh.matching = metering.then(|| request.key());
+        sh.note.clear();
+        if sh.active.as_ref() == Some(&request) {
+            sh.events.push(Event::ToneIn { request: request.clone(), volume_known: known.is_some() });
+        }
+        sh.in_9d = Some(request);
+        Ok(())
+    }
+
+    // one step of the matching, on the live block, and only while 9D still sounds the tone it was measured on.
+    fn set_tone_volume(&mut self, key: String, volume: i32, off: f64, back: String) -> PedalResult<()> {
+        if !self.tone_is(&key) || decode_register(&self.pedal()?.read_register()?).and_then(|r| r.slot) != Some(TONE_SLOT) {
+            return Ok(());
+        }
+        let Some(mut live) = self.sh().live.clone() else { return Ok(()) };
+        live[preset::volume().offset] = preset::volume().stored(volume);
+        self.pedal()?.write_knobs(&live)?;
+        let mut sh = self.sh();
+        sh.live = Some(live.clone());
+        sh.tone_live = Some(live);
+        sh.note = format!("Igualando o volume: {off:+.1} dB do {back}, volume {volume}.");
+        Ok(())
+    }
+
+    // matched (or the knob is at its end): 9D keeps the volume, stored in 9D and remembered under the tone's key.
+    fn keep_tone_volume(&mut self, key: String, back: String) -> PedalResult<()> {
+        if !self.tone_is(&key) {
+            return Ok(());
+        }
+        let vol = preset::volume();
+        let live = {
+            let mut sh = self.sh();
+            sh.matching = None;
+            sh.live.clone()
+        };
+        let Some(live) = live else { return Ok(()) };
+        let volume = vol.shown(&live);
+        {
+            let mut sh = self.sh();
+            sh.tone_slot.volumes.get_or_insert_default().insert(key, volume);
+            self.save_flag(&sh);
+        }
+        // storing reloads 9D, a click in the middle of the song: while it plays the volume waits in the live block.
+        if self.sh().audio_playing {
+            self.sh().volume_unsaved = true;
+        } else {
+            self.store_tone_volume()?;
+        }
+        self.sh().note = format!("Volume igualado ao do {back}: {volume}.");
+        Ok(())
+    }
+
+    // 9D holds and sounds the tone of `key`, and the matching is on it.
+    fn tone_is(&self, key: &str) -> bool {
+        let sh = self.sh();
+        sh.in_9d.as_ref().is_some_and(|r| r.key() == key) && sh.matching.as_deref() == Some(key)
     }
 }
 
+// jobs go to the worker thread; in tests they wait in a queue that `pump` runs on the test's thread.
+#[derive(Clone)]
+enum Jobs {
+    Thread(Sender<Job>),
+    #[cfg(test)]
+    Inline(Arc<Mutex<VecDeque<Job>>>),
+}
+
+impl Jobs {
+    fn send(&self, job: Job) {
+        match self {
+            Jobs::Thread(tx) => {
+                let _ = tx.send(job);
+            }
+            #[cfg(test)]
+            Jobs::Inline(queue) => queue.lock().unwrap().push_back(job),
+        }
+    }
+}
+
+type ToneResult = (ToneRequest, Result<ToneAdvice, String>);
+
 pub struct PedalPanel {
     sh: Arc<Mutex<Shared>>,
-    jobs: Sender<Job>,
+    jobs: Jobs,
+    #[cfg(test)]
+    worker: Option<Worker>,
     egui: egui::Context,
     tone_slot_path: PathBuf,
     backup_dir: PathBuf,
-    target: usize,
+    view: view::ViewState,
     active: bool,
     last_tick: Instant,
     ticks: u32,
     advisor: ToneAdvisor,
-    tone_cancel: Option<Arc<AtomicBool>>,
-    tone_results: (Sender<(Arc<AtomicBool>, Result<ToneAdvice, String>)>, Receiver<(Arc<AtomicBool>, Result<ToneAdvice, String>)>),
+    // the tones known, by request key; the advisor keeps them on disk too.
+    tones: HashMap<String, ToneAdvice>,
+    // the requests the advisor is answering: a tab switch lets them finish into `tones` rather than throwing the
+    // work away.
+    asking: HashMap<String, ToneRequest>,
+    failed: HashMap<String, (ToneRequest, String)>,
+    tone_results: (Sender<ToneResult>, Receiver<ToneResult>),
+    closing: Arc<AtomicBool>,
     // 9D's level: while the flag is on, the pedal's USB sound is metered; playing on `back` measures the reference,
     // and playing on 9D moves 9D's AMP Volume until it plays as loud.
     meter: Option<LevelMeter>,
+    open_meter: bool,
     meter_on: Arc<AtomicBool>,
     heard: Loudness,
-    heard_slot: Option<usize>,
+    // what `heard` is measuring: the preset, and on 9D the tone in it. Any change starts over.
+    heard_for: Option<(usize, Option<String>)>,
     settle: Instant,
+    settle_time: Duration,
     asked_reference: bool,
     reference_saved: Option<Instant>,
+    // the song a tab switch paused, from the window, and the request it belongs to: the tone's toast tells it.
+    paused: Option<(String, f64)>,
+    switch_note: Option<(String, String, f64)>,
+    auto_seen: bool,
+    toasts: Vec<Toast>,
+}
+
+/// What the top bar's pedal chip shows (§3): the preset sounding and its state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PedalChip {
+    /// "1A", "9D", or "—" when disconnected.
+    pub preset: String,
+    pub state: ChipState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipState {
+    Saved,
+    /// 9D with "tuning automático": "timbre da aba".
+    Auto,
+    Changed,
+    Bypass,
+    Disconnected,
+}
+
+/// The tone of a song tab, for the indicator before its title (§4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabTone {
+    /// Nothing to show: the tuning is off, the tone is ready, or the track gets none.
+    Idle,
+    /// The AI is making the tone: a spinner.
+    Generating,
+    /// It failed: a "!" whose hover says why and whose click tries again.
+    Failed(String),
 }
 
 impl PedalPanel {
     pub fn new(egui: egui::Context, simulated: bool) -> PedalPanel {
-        let (open_port, backup_dir): (Arc<dyn Fn() -> Option<Box<dyn PedalPort>> + Send + Sync>, PathBuf) = if simulated {
+        // the simulator keeps its flag and backups apart from the real pedal's, in the data dir of whoever runs it (a
+        // throwaway HOME for snapshots), where they were in /tmp, shared by every run.
+        let open_port: PortOpener = if simulated {
             let sim = SimulatedTankG::new(None);
-            (Arc::new(move || Some(Box::new(sim.clone()) as Box<dyn PedalPort>)), std::env::temp_dir().join("tabjam-pedal-sim"))
+            Arc::new(move || Some(Box::new(sim.clone()) as Box<dyn PedalPort>))
         } else {
-            (
-                Arc::new(|| AlsaRawMidi::find_port().and_then(|p| AlsaRawMidi::open(&p).ok()).map(|m| Box::new(m) as Box<dyn PedalPort>)),
-                crate::state::data_dir().join("tank-g"),
-            )
+            Arc::new(|| AlsaRawMidi::find_port().and_then(|p| AlsaRawMidi::open(&p).ok()).map(|m| Box::new(m) as Box<dyn PedalPort>))
         };
+        let backup_dir = PedalPanel::data_dir(simulated);
+        // the simulator's sound is not the pedal's USB sound: no level matching on it.
+        PedalPanel::build(egui, open_port, backup_dir, ToneAdvisor::default(), !simulated, None)
+    }
+
+    // where the flag and the backups live: the simulator's apart from the real pedal's.
+    fn data_dir(simulated: bool) -> PathBuf {
+        crate::state::data_dir().join(if simulated { "tank-g-sim" } else { "tank-g" })
+    }
+
+    /// Whether "tuning automático" was left on, before the panel exists.
+    pub fn auto_on_disk(simulated: bool) -> bool {
+        ToneSlotState::load(&PedalPanel::data_dir(simulated).join("tone-slot.json")).auto
+    }
+
+    // `inline`: the jobs wait for `pump` instead of running on a thread (tests).
+    fn build(
+        egui: egui::Context,
+        open_port: PortOpener,
+        backup_dir: PathBuf,
+        advisor: ToneAdvisor,
+        open_meter: bool,
+        #[allow(unused_variables)] inline: Option<()>,
+    ) -> PedalPanel {
         let tone_slot_path = backup_dir.join("tone-slot.json");
-        let sh = Arc::new(Mutex::new(Shared {
-            connected: None,
-            connecting: false,
-            table: None,
-            live: None,
-            register: None,
-            sounding: None,
-            bypassed: false,
-            bank: 1,
-            busy: false,
-            sending: false,
-            knobs_pending: false,
-            last_edit: Instant::now() - Duration::from_secs(10),
-            backed_up: false,
-            status: (String::new(), false),
-            confirm: None,
-            tone_slot: ToneSlotState::load(&tone_slot_path),
-            tone_slot_pending: false,
-            tone: None,
-            tone_request: None,
-            matching: false,
-            remembered: HashMap::new(),
-            queued: 0,
-        }));
-        let (jobs, rx) = channel::<Job>();
+        let tone_slot = ToneSlotState::load(&tone_slot_path);
+        let auto = tone_slot.auto;
+        let sh = Arc::new(Mutex::new(Shared::new(tone_slot)));
         let meter_on = Arc::new(AtomicBool::new(false));
-        let mut worker = Worker {
+        let worker = Worker {
             pedal: None,
             sh: sh.clone(),
             open_port,
@@ -574,43 +870,66 @@ impl PedalPanel {
             tone_slot_path: tone_slot_path.clone(),
             meter_on: meter_on.clone(),
         };
-        let wake = egui.clone();
+        #[cfg(test)]
+        let (jobs, worker) = if inline.is_some() {
+            (Jobs::Inline(Arc::new(Mutex::new(VecDeque::new()))), Some(worker))
+        } else {
+            (PedalPanel::spawn(worker, egui.clone()), None)
+        };
+        #[cfg(not(test))]
+        let jobs = PedalPanel::spawn(worker, egui.clone());
+        let mut panel = PedalPanel {
+            sh,
+            jobs,
+            #[cfg(test)]
+            worker,
+            egui,
+            tone_slot_path,
+            backup_dir,
+            view: view::ViewState::default(),
+            active: false,
+            last_tick: Instant::now(),
+            ticks: 0,
+            advisor,
+            tones: HashMap::new(),
+            asking: HashMap::new(),
+            failed: HashMap::new(),
+            tone_results: channel(),
+            closing: Arc::new(AtomicBool::new(false)),
+            meter: None,
+            open_meter,
+            meter_on,
+            heard: Loudness::default(),
+            heard_for: None,
+            settle: Instant::now(),
+            settle_time: Duration::from_millis(500),
+            asked_reference: false,
+            reference_saved: None,
+            paused: None,
+            switch_note: None,
+            auto_seen: auto,
+            toasts: vec![],
+        };
+        if auto {
+            panel.start_meter();
+        }
+        panel
+    }
+
+    fn spawn(mut worker: Worker, wake: egui::Context) -> Jobs {
+        let (jobs, rx) = channel::<Job>();
         std::thread::Builder::new()
             .name("pedal".into())
             .spawn(move || {
                 for job in rx {
                     job(&mut worker);
-                    worker.mirror();
+                    worker.after_job();
                     worker.sh().queued -= 1;
                     wake.request_repaint();
                 }
             })
             .expect("pedal thread");
-        let mut panel = PedalPanel {
-            sh,
-            jobs,
-            egui,
-            tone_slot_path,
-            backup_dir,
-            target: 1,
-            active: false,
-            last_tick: Instant::now(),
-            ticks: 0,
-            advisor: ToneAdvisor::default(),
-            tone_cancel: None,
-            tone_results: channel(),
-            meter: None,
-            meter_on,
-            heard: Loudness::default(),
-            heard_slot: None,
-            settle: Instant::now(),
-            asked_reference: false,
-            reference_saved: None,
-        };
-        if panel.sh().tone_slot.auto {
-            panel.start_meter();
-        }
-        panel
+        Jobs::Thread(jobs)
     }
 
     fn sh(&self) -> MutexGuard<'_, Shared> {
@@ -619,18 +938,25 @@ impl PedalPanel {
 
     fn send(&self, job: impl FnOnce(&mut Worker) + Send + 'static) {
         self.sh().queued += 1;
-        let _ = self.jobs.send(Box::new(job));
+        self.jobs.send(Box::new(job));
     }
 
     fn run(&self, op: impl FnOnce(&mut Worker) -> PedalResult<()> + Send + 'static) {
-        self.send(move |w| w.run(op));
+        self.send(move |w| {
+            w.run(op);
+        });
+    }
+
+    // nothing to do but what the worker does after every job: give the tuning its chance.
+    fn nudge(&self) {
+        self.send(|_| {});
     }
 
     fn connect(&self, quiet: bool) {
         self.send(move |w| w.connect(quiet));
     }
 
-    // the panel polls only while it is on screen; the level matching keeps polling, to know which preset plays.
+    // the panel polls while it is on screen or the tuning is on, to know which preset plays.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
         if active && self.sh().connected.is_none() {
@@ -638,31 +964,32 @@ impl PedalPanel {
         }
     }
 
-    /// Called every frame, open or not: polling, the level meter and Claude's answers.
+    /// Called every frame, open or not: polling, the level meter, the worker's news and the advisor's answers.
     pub fn update(&mut self) {
-        while let Ok((cancel, result)) = self.tone_results.1.try_recv() {
-            if cancel.load(Ordering::Relaxed) {
-                continue;
+        while let Ok((request, result)) = self.tone_results.1.try_recv() {
+            self.tone_arrived(request, result);
+        }
+        // a preset chosen on the pedal may have turned the tuning on or off.
+        let auto = self.sh().tone_slot.auto;
+        if auto != self.auto_seen {
+            self.auto_seen = auto;
+            if auto {
+                self.start_meter();
+                self.fetch_tone();
+            } else {
+                self.stop_meter();
             }
-            if self.tone_cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
-                self.tone_cancel = None;
-            }
-            match result {
-                Ok(advice) => {
-                    let mut sh = self.sh();
-                    sh.tone = Some(advice);
-                    sh.status("", false);
-                    drop(sh);
-                    self.queue_tone_slot();
-                }
-                Err(e) => self.sh().status(format!("sem tom do Claude: {e}"), true),
-            }
+        }
+        let events: Vec<Event> = std::mem::take(&mut self.sh().events);
+        for e in events {
+            self.event_toast(e);
         }
         let blocks: Vec<f64> = self.meter.as_ref().map(|m| m.blocks.try_iter().collect()).unwrap_or_default();
         for rms in blocks {
             self.on_level(rms);
         }
-        if (self.active || self.meter.is_some()) && self.last_tick.elapsed() >= Duration::from_secs(1) {
+        let watching = self.active || auto || self.meter.is_some();
+        if watching && self.last_tick.elapsed() >= Duration::from_secs(1) {
             self.last_tick = Instant::now();
             self.ticks += 1;
             let (connected, queued) = {
@@ -678,25 +1005,118 @@ impl PedalPanel {
                 self.send(Worker::poll);
             }
         }
-        if self.active || self.meter.is_some() || self.sh().queued > 0 {
+        if watching || self.sh().queued > 0 || !self.asking.is_empty() {
             self.egui.request_repaint_after(Duration::from_millis(250));
         }
     }
 
-    // ------------------------------------------------------------------ suggested tone
+    /// Whether the song plays (or counts in): a new tone goes to the pedal only while it is quiet (§4.1 step 5).
+    pub fn set_audio_playing(&mut self, playing: bool) {
+        let stopped = {
+            let mut sh = self.sh();
+            let stopped = sh.audio_playing && !playing;
+            sh.audio_playing = playing;
+            stopped
+        };
+        if stopped && self.sh().tone_slot.auto {
+            self.nudge();
+        }
+    }
 
-    /// The open song or track changed. None (no song, or a track the pedal does not play) leaves the pedal as it is.
+    /// Toasts the panel has for the window (§4.1 step 3), taken once.
+    pub fn take_toasts(&mut self) -> Vec<Toast> {
+        std::mem::take(&mut self.toasts)
+    }
+
+    /// B: bypass on or off.
+    pub fn toggle_bypass(&mut self) {
+        let (can, on) = {
+            let sh = self.sh();
+            (sh.can_edit(), !sh.bypassed)
+        };
+        if can {
+            self.run(move |w| w.set_bypass(on));
+        }
+    }
+
+    /// The top bar's chip (§3).
+    pub fn chip(&self) -> PedalChip {
+        let sh = self.sh();
+        if sh.connected.is_none() {
+            return PedalChip { preset: "—".into(), state: ChipState::Disconnected };
+        }
+        let preset = sh.sounding.map(preset::name).unwrap_or_else(|| "—".into());
+        let state = if sh.bypassed {
+            ChipState::Bypass
+        } else if sh.auto_sounding() {
+            ChipState::Auto
+        } else if sh.dirty() {
+            ChipState::Changed
+        } else {
+            ChipState::Saved
+        };
+        PedalChip { preset, state }
+    }
+
+    /// The indicator of the tab showing song `song_id` (§4.1).
+    pub fn tone_state(&self, song_id: i64) -> TabTone {
+        if !self.sh().tone_slot.auto {
+            return TabTone::Idle;
+        }
+        if self.asking.values().any(|r| r.song_id == song_id) {
+            return TabTone::Generating;
+        }
+        match self.failed.values().find(|(r, _)| r.song_id == song_id) {
+            Some((_, why)) => TabTone::Failed(why.clone()),
+            None => TabTone::Idle,
+        }
+    }
+
+    /// A click on a tab's failed-tone "!": every tone that failed is asked again.
+    pub fn retry_tone(&mut self) {
+        let failed: Vec<ToneRequest> = self.failed.drain().map(|(_, (r, _))| r).collect();
+        self.sh().tone_blocked = None;
+        for r in failed {
+            self.ask(r);
+        }
+        self.fetch_tone();
+    }
+
+    /// The toast's "Copiar para editar" (§4.1 step 3): the panel shows the "copy 9D to…" action, on a preset that is
+    /// not 9D.
+    pub fn start_copy_tone_slot(&mut self) {
+        let sounding = self.sh().sounding;
+        let keep = self.view.selected.filter(|&s| s != TONE_SLOT && Some(s) != sounding);
+        self.view.selected = Some(keep.unwrap_or(TONE_SLOT - 1));
+        self.view.picked = true;
+        self.view.confirm = None;
+        self.view.copy_focus = true;
+    }
+
+    /// The window's last tab switch, if it paused a song: its title and where (ms). Given before `set_song`.
+    pub fn set_last_switch(&mut self, paused: Option<(String, f64)>) {
+        self.paused = paused;
+    }
+
+    // ------------------------------------------------------------------ the active tab's tone
+
+    /// The active tab's song or track changed. None (no song, or a track the pedal does not play) leaves the pedal as
+    /// it is.
     pub fn set_song(&mut self, request: Option<ToneRequest>) {
-        if self.sh().tone_request == request {
+        let paused = self.paused.take();
+        if self.sh().active == request {
             return;
         }
-        if let Some(c) = self.tone_cancel.take() {
-            c.store(true, Ordering::Relaxed);
-        }
+        // whatever was being measured belongs to the tab before.
+        self.heard.clear();
+        self.heard_for = None;
+        self.switch_note = request.as_ref().and_then(|r| paused.map(|(title, at)| (r.key(), title, at)));
         let auto = {
             let mut sh = self.sh();
-            sh.tone_request = request;
+            sh.active = request;
             sh.tone = None;
+            sh.matching = None;
+            sh.tone_blocked = None;
             sh.tone_slot.auto
         };
         if auto {
@@ -704,77 +1124,155 @@ impl PedalPanel {
         }
     }
 
-    // the tone saved for the song, else Claude's answer; either goes to 9D.
+    // the active tab's tone, known or kept on disk, goes to the worker paired with its request; else the advisor is
+    // asked, once.
     fn fetch_tone(&mut self) {
-        let Some(request) = self.sh().tone_request.clone() else { return };
-        if self.sh().tone.is_some() || self.tone_cancel.is_some() {
-            return;
+        let Some(request) = self.sh().active.clone() else { return };
+        if !self.offer_tone(&request) && !self.asking.contains_key(&request.key()) && !self.failed.contains_key(&request.key()) {
+            self.ask(request);
         }
-        match self.advisor.cached(&request) {
-            Some(tone) => {
-                self.sh().tone = Some(tone);
-                self.queue_tone_slot();
-            }
-            None => {
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.tone_cancel = Some(cancel.clone());
-                self.sh().status(format!("perguntando ao Claude o tom de {}…", request.title), false);
-                let (advisor, tx, wake) = (self.advisor.clone(), self.tone_results.0.clone(), self.egui.clone());
-                std::thread::spawn(move || {
-                    let c = cancel.clone();
-                    let result = advisor.ask(&request, &move || c.load(Ordering::Relaxed));
-                    let _ = tx.send((cancel, result));
-                    wake.request_repaint();
-                });
-            }
-        }
-        // the pedal is reached even while the drawer stays closed.
+        // the pedal is reached even while the panel stays closed.
         if self.sh().connected.is_none() {
             self.connect(true);
         }
     }
 
-    // only on events (flag on, a new tone, a connection): a footswitch move away from 9D is kept until the next song.
-    fn queue_tone_slot(&self) {
+    // true when the tone of `request` is known; it goes to the worker if `request` is the active one.
+    fn offer_tone(&mut self, request: &ToneRequest) -> bool {
+        let key = request.key();
+        if !self.tones.contains_key(&key)
+            && let Some(tone) = self.advisor.cached(request)
+        {
+            self.tones.insert(key.clone(), tone);
+        }
+        let Some(tone) = self.tones.get(&key).cloned() else { return false };
         let mut sh = self.sh();
-        if !sh.tone_slot.auto {
+        if sh.tone_slot.auto && sh.active.as_ref() == Some(request) {
+            sh.tone = Some((request.clone(), tone));
+            sh.tone_blocked = None;
+            drop(sh);
+            self.nudge();
+        }
+        true
+    }
+
+    fn ask(&mut self, request: ToneRequest) {
+        if self.asking.insert(request.key(), request.clone()).is_some() {
             return;
         }
-        sh.tone_slot_pending = true;
-        drop(sh);
-        self.send(Worker::sync_tone_slot);
+        let (advisor, tx, wake, closing) = (self.advisor.clone(), self.tone_results.0.clone(), self.egui.clone(), self.closing.clone());
+        std::thread::spawn(move || {
+            let result = advisor.ask(&request, &move || closing.load(Ordering::Relaxed));
+            let _ = tx.send((request, result));
+            wake.request_repaint();
+        });
+    }
+
+    // an answer, for whichever tab: kept, and offered to the worker only if its tab is the active one.
+    fn tone_arrived(&mut self, request: ToneRequest, result: Result<ToneAdvice, String>) {
+        let key = request.key();
+        self.asking.remove(&key);
+        match result {
+            Ok(tone) => {
+                self.failed.remove(&key);
+                self.tones.insert(key.clone(), tone);
+                // offered to the tab in front when it shares the key (same song and track name), not only to the
+                // exact request that asked.
+                let active = self.sh().active.clone();
+                if let Some(active) = active.filter(|a| a.key() == key) {
+                    self.offer_tone(&active);
+                }
+            }
+            Err(why) => {
+                if self.sh().active.as_ref() == Some(&request) {
+                    self.push_toast(ToastKind::Warn, format!("Sem timbre para {}", request.title), why.clone(), None);
+                }
+                self.failed.insert(key, (request, why));
+            }
+        }
     }
 
     fn set_tone_slot(&mut self, on: bool) {
-        let path = self.tone_slot_path.clone();
         {
             let mut sh = self.sh();
             sh.tone_slot.auto = on;
-            sh.tone_slot.save(&path);
+            sh.tone_slot.save(&self.tone_slot_path);
+            sh.tone_blocked = None;
+            if !on {
+                sh.matching = None;
+            }
         }
+        self.auto_seen = on;
         if on {
             self.start_meter();
-            if self.sh().tone.is_some() {
-                self.queue_tone_slot();
-            } else {
-                self.fetch_tone();
-            }
+            self.fetch_tone();
             if self.sh().connected.is_none() {
                 self.connect(false);
             }
             return;
         }
-        self.sh().tone_slot_pending = false;
         self.stop_meter();
-        // off: back to the preset that sounded before 9D took over, if 9D is still the one sounding.
-        let (back, sounding) = {
+        self.run(Worker::tone_off);
+    }
+
+    // a double click in the grid, or "Trocar para 2C": 9D turns the tuning on (§7.1), any other preset turns it off.
+    fn choose(&mut self, slot: usize) {
+        if slot != TONE_SLOT {
+            // off at once, here: a job still queued checks the flag when it runs, and finds it off. Not back to the
+            // preset from before: the one chosen is loaded.
+            if self.sh().tone_slot.auto {
+                let mut sh = self.sh();
+                sh.tone_slot.auto = false;
+                sh.matching = None;
+                sh.tone_slot.save(&self.tone_slot_path);
+                drop(sh);
+                self.auto_seen = false;
+                self.stop_meter();
+            }
+            self.run(move |w| w.load(slot));
+            return;
+        }
+        self.set_tone_slot(true);
+        // with no tone to write (no song, a drum track) or in bypass, 9D is loaded as it is; a tone still being made
+        // leaves the pedal where it is until it is ready (§4.1 step 2).
+        let (none, bypassed) = {
             let sh = self.sh();
-            (sh.tone_slot.back, sh.sounding)
+            (sh.active.is_none(), sh.bypassed)
         };
-        if let Some(back) = back
-            && sounding == Some(TONE_SLOT)
-        {
-            self.run(move |w| w.load(back));
+        if none || bypassed {
+            self.run(|w| w.load(TONE_SLOT));
+        }
+    }
+
+    // ------------------------------------------------------------------ toasts
+
+    fn push_toast(&mut self, kind: ToastKind, title: String, detail: String, action: Option<(String, ToastAction)>) {
+        self.toasts.retain(|t| t.title != title);
+        self.toasts.push(Toast { kind, title, detail, action, at: Instant::now() });
+    }
+
+    fn event_toast(&mut self, e: Event) {
+        match e {
+            Event::ToneIn { request, volume_known } => {
+                let mut detail = vec![];
+                if let Some((key, title, at)) = self.switch_note.take() {
+                    if key == request.key() {
+                        detail.push(format!("{title} pausada em {}", crate::music::format_time(at)));
+                    } else {
+                        self.switch_note = Some((key, title, at));
+                    }
+                }
+                if volume_known {
+                    detail.push("volume igualado".into());
+                } else if self.meter_on.load(Ordering::Relaxed) {
+                    detail.push("o volume se iguala enquanto você toca".into());
+                }
+                let action = Some(("Copiar para editar".into(), ToastAction::CopyToneSlot));
+                self.push_toast(ToastKind::Success, format!("Timbre de {} no 9D", request.title), detail.join(" · "), action);
+            }
+            Event::Info(title, detail) => self.push_toast(ToastKind::Info, title, detail, None),
+            Event::Done(title, detail) => self.push_toast(ToastKind::Success, title, detail, None),
+            Event::Failed(title, detail) => self.push_toast(ToastKind::Warn, title, detail, None),
         }
     }
 
@@ -785,7 +1283,10 @@ impl PedalPanel {
     }
 
     fn start_meter(&mut self) {
-        if self.meter.is_some() || !self.sh().tone_slot.auto {
+        if self.meter_on.load(Ordering::Relaxed) || !self.sh().tone_slot.auto {
+            return;
+        }
+        if !self.open_meter {
             return;
         }
         let wake = self.egui.clone();
@@ -795,7 +1296,7 @@ impl PedalPanel {
                 self.meter_on.store(true, Ordering::Relaxed);
             }
             Ok(None) => {}
-            Err(e) => self.sh().status(format!("sem medir o volume: {e}"), true),
+            Err(e) => self.push_toast(ToastKind::Warn, "Sem medir o volume do pedal".into(), e, None),
         }
     }
 
@@ -803,32 +1304,33 @@ impl PedalPanel {
         self.meter = None;
         self.meter_on.store(false, Ordering::Relaxed);
         self.heard.clear();
-        self.heard_slot = None;
-        self.sh().matching = false;
+        self.heard_for = None;
+        self.sh().matching = None;
     }
 
-    // one block of what the pedal plays, counted for the preset sounding; a change of preset or volume starts over.
+    // one block of what the pedal plays, counted for the preset sounding (and on 9D for the tone in it); a change of
+    // preset, of tone or of volume starts over.
     fn on_level(&mut self, rms: f64) {
-        let (slot, ok) = {
+        let (slot, key, back, ok) = {
             let sh = self.sh();
-            (sh.sounding, sh.connected.is_some() && !sh.busy && !sh.sending && !sh.bypassed && sh.queued == 0)
+            let ok = sh.connected.is_some() && !sh.busy && !sh.sending && !sh.bypassed && sh.queued == 0;
+            (sh.sounding, sh.in_9d.as_ref().map(ToneRequest::key), sh.tone_slot.back, ok)
         };
-        let Some(slot) = slot.filter(|_| ok && self.meter.is_some()) else {
-            self.heard_slot = None;
+        let Some(slot) = slot.filter(|_| ok && self.meter_on.load(Ordering::Relaxed)) else {
+            self.heard_for = None;
             return;
         };
-        if Some(slot) != self.heard_slot {
-            self.heard_slot = Some(slot);
+        let key = if slot == TONE_SLOT { key } else { None };
+        if self.heard_for.as_ref() != Some(&(slot, key.clone())) {
+            self.heard_for = Some((slot, key.clone()));
             self.heard.clear();
-            self.settle = Instant::now() + Duration::from_millis(500);
+            self.settle = Instant::now() + self.settle_time;
         }
         if Instant::now() < self.settle {
             return;
         }
         self.heard.push(rms);
         let Some(level) = self.heard.level() else { return };
-        let path = self.tone_slot_path.clone();
-        let back = self.sh().tone_slot.back;
         if Some(slot) == back {
             // the player's own preset, the level 9D should match; saved now and then, not on every block.
             let recent = self.reference_saved.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
@@ -837,19 +1339,20 @@ impl PedalPanel {
                 return;
             }
             sh.tone_slot.reference = Some(level);
-            sh.tone_slot.save(&path);
+            sh.tone_slot.save(&self.tone_slot_path);
             drop(sh);
             self.reference_saved = Some(Instant::now());
         } else if slot == TONE_SLOT {
             let (matching, live, reference) = {
                 let sh = self.sh();
-                (sh.matching, sh.live.clone(), sh.tone_slot.reference)
+                (sh.matching.clone(), sh.live.clone(), sh.tone_slot.reference)
             };
-            let Some(live) = live.filter(|_| matching) else { return };
+            let Some(key) = key.filter(|k| matching.as_ref() == Some(k)) else { return };
+            let Some(live) = live else { return };
             let Some(reference) = reference else {
                 if !self.asked_reference {
-                    let text = format!("toque um pouco no {} para o {} aprender o volume", self.back_name(), preset::name(TONE_SLOT));
-                    self.sh().status(text, false);
+                    let text = format!("Toque um pouco no {} para o 9D aprender o volume.", self.back_name());
+                    self.sh().note = text;
                 }
                 self.asked_reference = true;
                 return;
@@ -858,10 +1361,11 @@ impl PedalPanel {
             let off = level - reference;
             let next = if off.abs() <= loudness::TOLERANCE { volume } else { next_volume(volume, off) };
             let back = self.back_name();
+            // the step carries the key of the tone it measured: a tab switched meanwhile makes it a no-op.
             if next == volume {
-                self.run(move |w| w.keep_tone_volume(back));
+                self.run(move |w| w.keep_tone_volume(key, back));
             } else {
-                self.run(move |w| w.set_tone_volume(next, off, back));
+                self.run(move |w| w.set_tone_volume(key, next, off, back));
             }
             self.heard.clear();
         }
@@ -910,10 +1414,6 @@ impl PedalPanel {
         if on_default(control.offset).is_some() {
             sh.remembered.insert(control.offset, stored);
         }
-        // a volume set by hand is not undone by the level matching.
-        if std::ptr::eq(control, preset::volume()) {
-            sh.matching = false;
-        }
         drop(sh);
         self.queue_knobs();
     }
@@ -929,8 +1429,29 @@ impl PedalPanel {
         }
     }
 
-    fn ask(&self, text: String, job: impl FnOnce(&mut Worker) + Send + 'static) {
-        self.sh().confirm = Some((text, Box::new(job)));
+    // "Descartar mudanças": the preset loaded again, as stored.
+    fn discard(&self) {
+        let sounding = self.sh().sounding;
+        if let Some(slot) = sounding {
+            self.run(move |w| w.load(slot));
+        }
+    }
+
+    fn save_to(&self, slot: usize) {
+        let from = self.sh().sounding;
+        self.run(move |w| {
+            w.save_live_to(slot)?;
+            let what = match from {
+                Some(f) if f != slot => format!("{} salvo em {}", preset::name(f), preset::name(slot)),
+                _ => format!("{} salvo", preset::name(slot)),
+            };
+            w.sh().done(what, "");
+            Ok(())
+        });
+    }
+
+    fn copy_tone_slot(&self, target: usize) {
+        self.run(move |w| w.copy_tone_slot(target));
     }
 
     fn backup(&self) {
@@ -947,20 +1468,21 @@ impl PedalPanel {
                 return;
             };
             sh.lock().unwrap().queued += 1;
-            let _ = jobs.send(Box::new(move |w: &mut Worker| {
+            jobs.send(Box::new(move |w: &mut Worker| {
                 w.run(move |w| {
                     let table = w.pedal()?.read_table()?;
                     std::fs::write(&path, &table).map_err(|e| PedalError::Refused(e.to_string()))?;
                     let mut sh = w.sh();
                     sh.table = Some(table);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    sh.status(format!("36 presets salvos em {name}"), false);
+                    sh.done("36 presets exportados", name);
                     Ok(())
-                })
+                });
             }));
         });
     }
 
+    // the file is picked on a thread; what differs from the pedal (9D left out) waits for the inline confirmation.
     fn pick_restore(&self) {
         let dir = self.backup_dir.clone();
         let sh = self.sh.clone();
@@ -978,264 +1500,32 @@ impl PedalPanel {
             let backup = std::fs::read(&path).unwrap_or_default();
             let mut s = sh.lock().unwrap();
             if backup.len() != tankg::TABLE_SIZE || backup[0] != 0xA5 || backup[1] != 0x5A {
-                s.status(format!("{name} não é um backup da Tank-G ({} bytes começando com A5 5A)", tankg::TABLE_SIZE), true);
+                s.failed(format!("{name} não é um backup da Tank-G"), format!("{} bytes começando com A5 5A", tankg::TABLE_SIZE));
                 wake.request_repaint();
                 return;
             }
             let Some(table) = s.table.clone() else { return };
-            let changed: Vec<usize> = (0..PRESET_COUNT).filter(|&p| from_table(&backup, p) != from_table(&table, p)).collect();
-            if changed.is_empty() {
-                s.status(format!("{name} é igual ao que está na pedaleira"), false);
+            let slots: Vec<usize> =
+                (0..PRESET_COUNT).filter(|&p| p != TONE_SLOT && from_table(&backup, p) != from_table(&table, p)).collect();
+            if slots.is_empty() {
+                s.done(format!("{name} é igual ao que está na pedaleira"), "");
             } else {
-                let names: Vec<String> = changed.iter().map(|&p| preset::name(p)).collect();
-                let text = format!("Gravar {} presets de {name}: {}?", changed.len(), names.join(" "));
-                s.confirm = Some((text, Box::new(move |w: &mut Worker| w.run(move |w| w.restore(backup, changed)))));
+                s.restore = Some(RestoreOffer { name, backup, slots });
             }
             wake.request_repaint();
         });
     }
 
-    // ------------------------------------------------------------------ drawing
-
-    pub fn ui(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        let (connected, connecting, sounding, bypassed, bank, live, dirty, can_edit, editable, status, confirm_text, auto) = {
-            let sh = self.sh();
-            (
-                sh.connected.clone(),
-                sh.connecting,
-                sh.sounding,
-                sh.bypassed,
-                sh.bank,
-                sh.live.clone(),
-                sh.dirty(),
-                sh.can_edit(),
-                sh.can_edit_preset(),
-                sh.status.clone(),
-                sh.confirm.as_ref().map(|c| c.0.clone()),
-                sh.tone_slot.auto,
-            )
-        };
-        let busy = self.sh().busy;
-
-        ui.horizontal(|ui| {
-            theme::head(ui, "PEDALEIRA");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if connected.is_none() && theme::word(ui, "conectar", true, !connecting).clicked() {
-                    self.connect(false);
-                }
-                let device = connected.as_ref().map(|(v, p)| format!("{v} · {p}")).unwrap_or("desconectada".into());
-                theme::faint(ui, device);
-            });
-        });
-        ui.add_space(4.0);
-        if theme::flag(ui, "● tuning automático", "○ tuning automático", auto, true)
-            .on_hover_text("o tom do Claude para a música, gravado no 9D; desligado volta ao preset de antes")
-            .clicked()
-        {
-            self.set_tone_slot(!auto);
-        }
-        ui.add_space(6.0);
-        rule(ui);
-        ui.add_space(6.0);
-
-        ui.add_enabled_ui(connected.is_some() && !busy, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(sounding.map(preset::name).unwrap_or("—".into())).font(bold(28.0)).color(BRASS));
-                ui.vertical(|ui| {
-                    let note = if connected.is_none() {
-                        ""
-                    } else if sounding.is_none() {
-                        "preset não identificado: escolha um abaixo"
-                    } else if bypassed {
-                        "em bypass"
-                    } else {
-                        ""
-                    };
-                    if !note.is_empty() {
-                        ui.label(RichText::new(note).font(mono(12.0)).color(FAINT));
-                    }
-                    if dirty {
-                        ui.label(RichText::new("● alterado, não salvo").font(mono(12.0)).color(COPPER));
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::tab(ui, "bypass", bypassed, can_edit)
-                        .on_hover_text("desliga todos os efeitos; ao religar, o preset volta como está salvo")
-                        .clicked()
-                    {
-                        let on = !bypassed;
-                        self.run(move |w| w.set_bypass(on));
-                    }
-                });
-            });
-            let slot_width = (WIDTH - 32.0 - 52.0) / 9.0;
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(46.0, 22.0), egui::Label::new(RichText::new("banco").color(FAINT)));
-                for b in 1..=9 {
-                    if slot_button(ui, &b.to_string(), slot_width, b == bank, sounding.is_some_and(|s| s / 4 + 1 == b)).clicked() {
-                        self.sh().bank = b;
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(46.0, 22.0), egui::Label::new(RichText::new("preset").color(FAINT)));
-                for l in 0..4 {
-                    let slot = preset::slot(bank, l);
-                    let w = (WIDTH - 32.0 - 52.0) / 4.0;
-                    if slot_button(ui, &["A", "B", "C", "D"][l].to_string(), w, false, sounding == Some(slot)).clicked() {
-                        self.run(move |w| w.load(slot));
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                if theme::word(ui, "salvar", true, editable && dirty).clicked()
-                    && let Some(slot) = sounding
-                {
-                    self.run(move |w| {
-                        w.save_live_to(slot)?;
-                        w.sh().status(format!("{} salvo", preset::name(slot)), false);
-                        Ok(())
-                    });
-                }
-                let target = self.target;
-                if theme::word(ui, "salvar em", false, editable && Some(target) != sounding).clicked()
-                    && let Some(from) = sounding
-                {
-                    let text = format!(
-                        "Gravar o som atual de {} em {}? O que está em {} se perde (há backup automático).",
-                        preset::name(from),
-                        preset::name(target),
-                        preset::name(target)
-                    );
-                    self.ask(text, move |w| {
-                        w.run(move |w| {
-                            w.save_live_to(target)?;
-                            w.sh().status(format!("{} salvo em {}", preset::name(from), preset::name(target)), false);
-                            Ok(())
-                        })
-                    });
-                }
-                let options: Vec<(usize, String)> = (0..PRESET_COUNT).map(|s| (s, preset::name(s))).collect();
-                theme::combo(ui, "pedal-target", 44.0, &mut self.target, &options);
-                ui.add_space(4.0);
-                if theme::word(ui, "trocar", false, editable && Some(target) != sounding).clicked()
-                    && let Some(a) = sounding
-                {
-                    let lost = if dirty { " As alterações não salvas se perdem." } else { "" };
-                    let text = format!("Trocar {} e {} de lugar?{lost}", preset::name(a), preset::name(target));
-                    self.ask(text, move |w| w.run(move |w| w.swap(a, target)));
-                }
-            });
-            if let Some(text) = confirm_text {
-                egui::Frame::new().fill(ROW).inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
-                    let r = ui.max_rect();
-                    ui.painter().line_segment([r.left_top() - vec2(10.0, 8.0), r.left_bottom() - vec2(10.0, -8.0)], Stroke::new(2.0, BRASS));
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(text).color(INK));
-                    ui.horizontal(|ui| {
-                        if theme::word(ui, "confirmar", true, true).clicked() {
-                            let job = self.sh().confirm.take().map(|c| c.1);
-                            if let Some(job) = job {
-                                self.send(job);
-                            }
-                        }
-                        if theme::word(ui, "cancelar", false, true).clicked() {
-                            self.sh().confirm = None;
-                        }
-                    });
-                });
-            }
-        });
-        ui.add_space(6.0);
-        rule(ui);
-        ui.add_space(6.0);
-
-        // the bottom stays: backup, restore and the status.
-        let bottom_h = 70.0;
-        let blocks_h = (ui.available_height() - bottom_h).max(60.0);
-        egui::ScrollArea::vertical().max_height(blocks_h).auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_width(WIDTH - 32.0 - 18.0);
-            for (i, block) in BLOCKS.iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(4.0);
-                    let r = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover()).0;
-                    ui.painter().rect_filled(r, 0.0, theme::alpha(FAINT, 0.5));
-                    ui.add_space(4.0);
-                }
-                let on = live.as_ref().is_some_and(|l| is_on(block, l));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(block.name).font(mono(12.0)).color(if on { BRASS } else { FAINT }).extra_letter_spacing(0.5));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::flag(ui, "● on", "○ off", on, editable).clicked() {
-                            self.switch(block, !on);
-                        }
-                    });
-                });
-                ui.scope(|ui| {
-                    if live.is_some() && !on {
-                        ui.multiply_opacity(0.45);
-                    }
-                    for control in block.controls {
-                        self.control_row(ui, control, live.as_ref(), editable);
-                    }
-                });
-            }
-        });
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(8.0);
-            if !status.0.is_empty() {
-                ui.label(RichText::new(&status.0).color(if status.1 { RUST } else { FAINT }));
-            }
-            ui.horizontal(|ui| {
-                let enabled = connected.is_some() && !busy;
-                if theme::word(ui, "backup…", false, enabled).on_hover_text("grava os 36 presets num arquivo .bin (758 bytes)").clicked() {
-                    self.backup();
-                }
-                if theme::word(ui, "restaurar…", false, enabled)
-                    .on_hover_text("grava de volta, de um backup, os presets que estiverem diferentes")
-                    .clicked()
-                {
-                    self.pick_restore();
-                }
-            });
-            rule(ui);
-        });
+    fn restore(&self) {
+        let Some(offer) = self.sh().restore.take() else { return };
+        self.run(move |w| w.restore(offer.backup, offer.slots));
     }
+}
 
-    fn control_row(&self, ui: &mut Ui, control: &'static Control, live: Option<&Preset>, editable: bool) {
-        // GATE's threshold and the IR slot do nothing while their block is off.
-        let active = live.is_none_or(|l| !(on_default(control.offset).is_some() && l[control.offset] == 0));
-        let enabled = editable && active;
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(64.0, 22.0), egui::Label::new(RichText::new(control.label.to_lowercase()).color(SUBTLE)));
-            let Some(live) = live else {
-                return;
-            };
-            let mut shown = control.shown(live);
-            if let Some(names) = control.names {
-                let mut picked = (shown - control.min).clamp(0, names.len() as i32 - 1) as usize;
-                let options: Vec<(usize, String)> = names.iter().enumerate().map(|(i, n)| (i, n.to_string())).collect();
-                ui.add_enabled_ui(enabled, |ui| {
-                    if theme::combo(ui, control.label, ui.available_width() - 8.0, &mut picked, &options) {
-                        self.set_control(control, control.min + picked as i32);
-                    }
-                });
-                return;
-            }
-            // a zero-means-off control keeps showing the value it gets back when switched on.
-            if shown == 0 && control.min > 0 {
-                shown = self.sh().remembered.get(&control.offset).copied().or(on_default(control.offset)).unwrap_or(1) as i32;
-            }
-            let width = ui.available_width() - 40.0;
-            let max = control.max.max(shown);
-            if theme::knob(ui, width, &mut shown, control.min, max, enabled).changed() {
-                self.set_control(control, shown);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(shown.to_string()).color(INK));
-            });
-        });
+impl Drop for PedalPanel {
+    // an advisor still asking is stopped with the app.
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Relaxed);
     }
 }
 
@@ -1244,32 +1534,4 @@ fn is_on(block: &Block, p: &Preset) -> bool {
         Some(offset) => p[offset] != 0,
         None => p[block.controls[0].offset] != 0,
     }
-}
-
-fn rule(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, FAINT);
-}
-
-// banks and letters are tabs: picked has the thin bar, the sounding one the thick brass bar.
-fn slot_button(ui: &mut Ui, label: &str, width: f32, picked: bool, sounding: bool) -> egui::Response {
-    let enabled = ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(vec2(width - 4.0, 22.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    let color: Color32 = if !enabled {
-        FAINT
-    } else if sounding || response.hovered() {
-        BRASS
-    } else if picked {
-        INK
-    } else {
-        SUBTLE
-    };
-    let font = if sounding { bold(13.0) } else { mono(13.0) };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
-    if sounding {
-        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.0), rect.max), 0.0, BRASS);
-    } else if picked {
-        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 1.0), rect.max), 0.0, FAINT);
-    }
-    response
 }

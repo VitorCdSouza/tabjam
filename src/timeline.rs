@@ -150,6 +150,20 @@ pub struct MidiEvent {
     pub kind: MidiKind,
 }
 
+impl MidiEvent {
+    /// The event with its note moved by `half_steps`; the drum channel (9) and bends stay as they are.
+    pub fn transposed(&self, half_steps: i32) -> MidiEvent {
+        let shift = |key: u8| (key as i32 + half_steps).clamp(0, 127) as u8;
+        let kind = match self.kind {
+            _ if self.channel == 9 => self.kind,
+            MidiKind::NoteOn { key, velocity } => MidiKind::NoteOn { key: shift(key), velocity },
+            MidiKind::NoteOff { key } => MidiKind::NoteOff { key: shift(key) },
+            other => other,
+        };
+        MidiEvent { kind, ..*self }
+    }
+}
+
 struct Sounding {
     start: f64,
     end: f64,

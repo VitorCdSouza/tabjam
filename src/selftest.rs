@@ -84,7 +84,7 @@ pub fn run(out_dir: &str) -> i32 {
     // a plucked string: fundamental plus decaying harmonics, the shape YIN has to cope with.
     for (name, freq) in [("E2", 82.41), ("A2", 110.0), ("G3", 196.0), ("E4", 329.63), ("B4", 493.88)] {
         let frame = synthetic::pluck(freq, 44100, pitch::FRAME);
-        let r = pitch::detect(&frame, 44100.0, &mut vec![0f32; pitch::TAU_MAX]);
+        let r = pitch::detect(&frame, &frame, 44100.0, &mut vec![0f32; pitch::TAU_MAX]);
         let got = note_name(r.midi().round() as i32);
         let ok = got == name;
         failures += !ok as i32;

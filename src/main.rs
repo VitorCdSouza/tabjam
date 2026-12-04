@@ -5,7 +5,9 @@ mod pedal;
 mod score;
 mod selftest;
 mod songsterr;
+mod sound;
 mod state;
+mod theme;
 mod timeline;
 mod ui;
 

@@ -18,6 +18,8 @@ pub struct SimState {
     pub commits: usize,
     // every write frame the client sent, as (address, data).
     pub writes: Vec<(u32, Vec<u8>)>,
+    // the cable pulled: every frame fails, as the ALSA port does when the pedal goes away.
+    pub unplugged: bool,
     replies: VecDeque<Vec<u8>>,
 }
 
@@ -34,6 +36,7 @@ impl SimulatedTankG {
             bypassed: false,
             commits: 0,
             writes: vec![],
+            unplugged: false,
             replies: VecDeque::new(),
         };
         let sim = SimulatedTankG(Arc::new(Mutex::new(state)));
@@ -44,6 +47,26 @@ impl SimulatedTankG {
     // what the pedal's footswitches do: no frame goes out, the editor finds out by polling.
     pub fn footswitch(&self, slot: usize) {
         self.0.lock().unwrap().load(slot);
+    }
+
+    #[cfg(test)]
+    // a knob turned on the pedal in LIVE mode: the live block changes, the stored preset does not.
+    pub fn turn_knob(&self, offset: usize, value: u8) {
+        self.0.lock().unwrap().live[offset] = value;
+    }
+
+    #[cfg(test)]
+    // the stored writes that reached `slot`'s 21 bytes of the table.
+    pub fn stores_to(&self, slot: usize) -> usize {
+        let at = super::tankg::slot_address(slot);
+        self.0.lock().unwrap().writes.iter().filter(|(a, d)| *a < at + preset::SIZE as u32 && *a + d.len() as u32 > at).count()
+    }
+
+    #[cfg(test)]
+    // the presets loaded, in order, from the load frames the client sent.
+    pub fn loads(&self) -> Vec<usize> {
+        let s = self.0.lock().unwrap();
+        s.writes.iter().filter(|(a, _)| (0xE000_0000..0xE000_0024).contains(a)).map(|(a, _)| (a - 0xE000_0000) as usize).collect()
     }
 }
 
@@ -160,6 +183,9 @@ impl PedalPort for SimulatedTankG {
         }
         let Some((op, payload)) = frame::parse(&frame::unpack(&sysex[1..sysex.len() - 1])) else { return Ok(()) };
         let mut s = self.0.lock().unwrap();
+        if s.unplugged {
+            return Err("o simulador foi desligado".into());
+        }
         if let Some(reply) = s.handle(op, &payload) {
             s.replies.push_back(frame::pack(&reply));
         }

@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 
-// the pitch tracker's silence: under it nothing is being played.
-pub const GATE: f64 = crate::audio::pitch::SILENCE_RMS;
+// under this nothing is being played: the gaps between notes. It was the pitch tracker's silence before that one
+// went down for the pedalboard's quiet USB input; the levels weighed here are the pedalboard's whole tone.
+pub const GATE: f64 = 0.012;
 // how far from the reference a preset may play and still count as matched.
 pub const TOLERANCE: f64 = 1.5;
 const KEEP: usize = 64;
