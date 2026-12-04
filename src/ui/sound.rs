@@ -851,12 +851,11 @@ fn popover_frame() -> egui::Frame {
         .shadow(egui::Shadow { offset: [0, 14], blur: 36, spread: 0, color: SHADOW })
 }
 
-// the popover's head (56): "Som", the S key, and the ✗; gives back whether the ✗ was clicked.
+// the popover's head (56): "Som" and the ✗; gives back whether the ✗ was clicked.
 fn header(ui: &mut Ui, width: f32) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
     let p = ui.painter().clone();
-    let title = p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, "Som", text::heading(), TEXT_1);
-    widgets::kbd(&p, pos2(title.right() + 10.0, row.center().y), Align2::LEFT_CENTER, "S");
+    p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, "Som", text::heading(), TEXT_1);
     let close = Rect::from_center_size(pos2(row.right() - 8.0 - 20.0, row.center().y), vec2(40.0, 40.0));
     let r = ui.put(close, |ui: &mut Ui| widgets::icon_button(ui, icon::close, 40.0, false));
     p.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, LINE_FAINT));

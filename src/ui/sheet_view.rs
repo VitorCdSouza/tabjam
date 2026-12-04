@@ -139,7 +139,18 @@ impl App {
             }
             self.last_system = Some(bb.system);
         }
-        let mut area = egui::ScrollArea::vertical().id_salt(("sheet", self.cur.track)).auto_shrink([false, false]);
+        // the tab's scroll bar stays in sight (the user asked): floating over the page's right margin, so the layout
+        // keeps its width, but drawn even when the pointer is elsewhere.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            floating_width: 6.0,
+            dormant_background_opacity: 0.5,
+            dormant_handle_opacity: 0.8,
+            ..egui::style::ScrollStyle::floating()
+        };
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("sheet", self.cur.track))
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
             self.scroll_anim = None;

@@ -58,6 +58,8 @@ const CHORD_LATE_MS: f64 = (chroma::AFTER_PICK as f64 + 0.5) * pitch::HOP as f64
 // how far ctrl+scroll zooms the tab out and in, and how much a ctrl+plus or minus does.
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 const ZOOM_STEP: f32 = 1.1;
+// the egui zoom factor the whole window is drawn at, on top of the screen's own scale.
+const UI_SCALE: f32 = 0.9;
 // the speed's step and range, in percent of the written tempo (§6.2).
 const SPEED_STEP: u32 = 5;
 const SPEED_MIN: u32 = 25;
@@ -89,6 +91,8 @@ pub fn run(args: Vec<String>) -> i32 {
             theme::install(&cc.egui_ctx);
             // ctrl+plus and minus zoom the tab, not the window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            // the whole interface at 90% of its designed size: the user found it too big.
+            cc.egui_ctx.set_zoom_factor(UI_SCALE);
             Ok(Box::new(App::new(cc.egui_ctx.clone(), args)))
         }),
     );

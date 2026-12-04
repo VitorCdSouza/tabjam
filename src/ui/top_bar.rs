@@ -1,4 +1,4 @@
-//! The top bar (docs/ui-handoff.md §3): the logo and the view on the left, the search pill in the exact middle of the
+//! The top bar (docs/ui-handoff.md §3): the view on the left, the search pill in the exact middle of the
 //! window, the pedal chip and the icon buttons on the right. Also the search list over the middle (§8) and the help
 //! and preferences windows (§9).
 
@@ -157,32 +157,17 @@ impl App {
         let cy = bar.center().y;
         let p = ui.painter().clone();
 
-        // the right column has fixed widths; the left one gives up its key hints, then the name, before the pill
-        // has to narrow (a window under 1920 wide).
+        // the right column has fixed widths. The logo, the name and the key hints are gone: the user found them in
+        // the way (the keys stay in the tooltips and the help window).
         let chip = self.pedal.as_ref().map(|p| p.chip()).unwrap_or(PedalChip { preset: "—".into(), state: ChipState::Disconnected });
         let chip_w = chip_width(&p, &chip);
         let right_start = bar.right() - 3.0 * size::TARGET_MIN - 3.0 * 6.0 - chip_w;
-        let name_w = text_width(&p, "TabJam", &font::display(26.0));
-        let left_w = |keys: bool, name: bool| 34.0 + if name { 10.0 + name_w } else { 0.0 } + 20.0 + vista_width(&p, keys);
         let left_room = |w: f32| cx - (bar.left() + w) - 16.0;
         let want = (size::SEARCH_W / 2.0).min(right_start - 16.0 - cx);
-        let keys = left_room(left_w(true, true)) >= want;
-        let name = keys || left_room(left_w(false, true)) >= want;
-        let half = left_room(left_w(keys, name)).min(want).max(140.0);
+        let half = left_room(vista_width(&p)).min(want).max(140.0);
 
-        // the logo: a brass square with four strokes, and the name.
-        let logo = Rect::from_min_size(pos2(bar.left(), cy - 17.0), vec2(34.0, 34.0));
-        p.rect_filled(logo, radius::SM, ACCENT);
-        for k in 0..4 {
-            let y = logo.top() + 9.5 + k as f32 * 5.0;
-            p.line_segment([pos2(logo.left() + 8.0, y), pos2(logo.right() - 8.0, y)], Stroke::new(2.0, ON_ACCENT));
-        }
-        let mut x = logo.right() + 20.0;
-        if name {
-            p.text(pos2(logo.right() + 10.0, cy), Align2::LEFT_CENTER, "TabJam", font::display(26.0), TEXT_1);
-            x += 10.0 + name_w;
-        }
-        self.vista(ui, &p, pos2(x, cy), keys);
+        let x = bar.left();
+        self.vista(ui, &p, pos2(x, cy));
 
         self.search_pill(ui, &p, Rect::from_center_size(pos2(cx, cy), vec2(half * 2.0, size::SEARCH_H)));
 
@@ -219,14 +204,14 @@ impl App {
         }
     }
 
-    // "Vista": the tab or the highway, a segmented control with the keys 1 and 2.
-    fn vista(&mut self, ui: &mut Ui, p: &Painter, left_center: Pos2, keys: bool) {
-        let frame = Rect::from_min_size(left_center - vec2(0.0, 26.0), vec2(vista_width(p, keys), 52.0));
+    // "Vista": the tab or the highway, a segmented control (keys 1 and 2, named only in the tooltips).
+    fn vista(&mut self, ui: &mut Ui, p: &Painter, left_center: Pos2) {
+        let frame = Rect::from_min_size(left_center - vec2(0.0, 26.0), vec2(vista_width(p), 52.0));
         p.rect(frame, radius::LG, BG_0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let mut x = frame.left() + 4.0;
         let views: [(&str, &str, Icon, bool); 2] = [("Tablatura", "1", icon::tab_view, false), ("Highway", "2", icon::highway_view, true)];
         for (label, key, ic, following) in views {
-            let r = Rect::from_min_size(pos2(x, frame.top() + 4.0), vec2(vista_button_width(p, label, keys), 44.0));
+            let r = Rect::from_min_size(pos2(x, frame.top() + 4.0), vec2(vista_button_width(p, label), 44.0));
             x = r.right() + 4.0;
             let resp = ui.interact(r, Id::unique(("vista", following)), Sense::click()).on_hover_text(format!("{label} ({key})"));
             let selected = self.following == following;
@@ -240,16 +225,13 @@ impl App {
             p.rect_filled(r, radius::SM, fill);
             ic(p, Rect::from_center_size(pos2(r.left() + 12.0 + 11.0, r.center().y), vec2(22.0, 22.0)), ic_color);
             p.text(pos2(r.left() + 12.0 + 22.0 + 8.0, r.center().y), Align2::LEFT_CENTER, label, text::control(), fg);
-            if keys {
-                widgets::kbd(p, pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, key);
-            }
             if resp.clicked() {
                 self.set_mode(following);
             }
         }
     }
 
-    // the pill: magnifier, field, and the "/" hint, or the clear button while it is in use.
+    // the pill: magnifier, field, and the clear button while it is in use.
     fn search_pill(&mut self, ui: &mut Ui, p: &Painter, pill: Rect) {
         let field_id = Id::unique(SEARCH_FIELD);
         let focused = ui.ctx().memory(|m| m.has_focus(field_id));
@@ -278,7 +260,9 @@ impl App {
         p.rect(pill, radius::PILL, BG_2, border, StrokeKind::Inside);
         icon::search(p, Rect::from_center_size(pos2(pill.left() + 18.0 + 11.0, pill.center().y), vec2(22.0, 22.0)), TEXT_2);
 
-        let field = Rect::from_min_max(pos2(pill.left() + 52.0, pill.top() + 4.0), pos2(pill.right() - 50.0, pill.bottom() - 4.0));
+        // the font's line box sits its capitals about 3 points under its middle; the field moves up to match.
+        let field = Rect::from_min_max(pos2(pill.left() + 52.0, pill.top() + 4.0), pos2(pill.right() - 50.0, pill.bottom() - 4.0))
+            .translate(vec2(0.0, -3.0));
         let edit = ui.put(
             field,
             TextEdit::singleline(&mut self.search.text)
@@ -329,8 +313,6 @@ impl App {
                     self.search.focus = true;
                 }
             }
-        } else {
-            widgets::kbd(p, pos2(pill.right() - 18.0, pill.center().y), Align2::RIGHT_CENTER, "/");
         }
     }
 
@@ -871,13 +853,12 @@ impl App {
 
 // ---------------------------------------------------------------------- pieces
 
-fn vista_button_width(p: &Painter, label: &str, keys: bool) -> f32 {
-    let kbd = if keys { 10.0 + 20.0 } else { 0.0 };
-    12.0 + 22.0 + 8.0 + text_width(p, label, &text::control()) + kbd + 12.0
+fn vista_button_width(p: &Painter, label: &str) -> f32 {
+    12.0 + 22.0 + 8.0 + text_width(p, label, &text::control()) + 12.0
 }
 
-fn vista_width(p: &Painter, keys: bool) -> f32 {
-    4.0 + vista_button_width(p, "Tablatura", keys) + 4.0 + vista_button_width(p, "Highway", keys) + 4.0
+fn vista_width(p: &Painter) -> f32 {
+    4.0 + vista_button_width(p, "Tablatura") + 4.0 + vista_button_width(p, "Highway") + 4.0
 }
 
 // the chip's dot, state text and its colour (§3's table).

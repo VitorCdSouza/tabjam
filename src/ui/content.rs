@@ -81,7 +81,7 @@ impl App {
         p.text(pos2(cx, y), Align2::CENTER_TOP, "Busque uma música ou volte a uma recente.", text::body(), TEXT_2);
         y += 22.0 + 28.0;
 
-        let label = "Buscar música  /";
+        let label = "Buscar música";
         let bw = text_width(&p, label, &font::ui_bold(17.0)) + 40.0;
         let button = Rect::from_min_size(pos2(cx - bw / 2.0, y), vec2(bw, 48.0));
         if ui.scope_builder(UiBuilder::new().max_rect(button), |ui| widgets::primary_button(ui, label, true)).inner.clicked() {

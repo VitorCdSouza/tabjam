@@ -1,5 +1,5 @@
 //! The song tabs (docs/ui-handoff.md §4.1), shown with two songs or more, and the song strip under them (§4): title
-//! and artist, the tracks as tabs, capo, key, and the Mixer and Braço toggles that open the bottom dock.
+//! and artist, the tracks as a combo, capo, key, and the Mixer and Braço toggles that open the bottom dock.
 //!
 //! Capo and Tom (§4) are per tab (`TabState::capo`, `TabState::transpose`):
 //! - **Capo** changes how the frets read, never the sound. Songsterr writes each guitar part's frets from that part's
@@ -34,10 +34,9 @@ const TRANSPOSE_MAX: i32 = 6;
 const TAB_GAP: f32 = 2.0;
 const PLUS: f32 = 36.0;
 const TAB_TOP: CornerRadius = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
-// the track tabs: height and gap (§4), and how wide a name may run before the ellipsis.
+// the track combo: height (§4), and how wide a name may run before the ellipsis.
 const TRACK_H: f32 = 44.0;
-const TRACK_GAP: f32 = 4.0;
-const TRACK_NAME_MAX: f32 = 220.0;
+const TRACK_NAME_MAX: f32 = 300.0;
 
 /// The capo option `TabState::capo` stands for: None keeps each part's own (songsterr's frets as they are).
 pub fn capo_option(capo: i32) -> Option<i32> {
@@ -133,9 +132,8 @@ pub struct StripState {
     tabs_scroll: f32,
     // the tab in front and the count last time: a change scrolls the row to show it.
     tabs_seen: Option<(u64, usize)>,
-    tracks_scroll: f32,
-    tracks_seen: Option<(i64, usize)>,
     capo_open: bool,
+    track_open: bool,
 }
 
 struct TabDrag {
@@ -401,12 +399,13 @@ impl App {
         let right = self.strip_controls(ui, rect);
         let tracks = Rect::from_min_max(pos2(x, cy - TRACK_H / 2.0), pos2(right - 20.0, cy + TRACK_H / 2.0));
         if tracks.width() > 40.0 {
-            self.track_tabs(ui, tracks);
+            self.track_combo(ui, tracks);
         }
     }
 
-    // the tracks as tabs (§4): code tag and name; a click picks the track.
-    fn track_tabs(&mut self, ui: &mut Ui, view: Rect) {
+    // the tracks as a combo (§4 had them as tabs; the user asked for a dropdown): the shown track's code tag and name,
+    // and under it a list of every track to pick from.
+    fn track_combo(&mut self, ui: &mut Ui, view: Rect) {
         let Some(song) = &self.cur.song else { return };
         let p = ui.painter().clone();
         let tag_font = font::mono_bold(11.0);
@@ -418,9 +417,12 @@ impl App {
             .enumerate()
             .map(|(i, t)| (song.meta.tracks.get(i).map(|m| m.instrument.as_str()).unwrap_or(""), t.is_drums, t.is_vocal))
             .collect();
+        if kinds.is_empty() {
+            return;
+        }
         let codes = track_codes(&kinds);
-        // each tab's width: 12 + tag + 8 + name + 14.
-        let items: Vec<(String, String, f32, f32, String)> = song
+        // each track: code, full name, tag width, the hover text.
+        let items: Vec<(String, String, f32, String)> = song
             .score
             .tracks
             .iter()
@@ -428,81 +430,96 @@ impl App {
             .map(|(i, t)| {
                 let code = codes[i].clone();
                 let tag_w = text_width(&p, &code, &tag_font) + 12.0;
-                let name = elide(&p, &t.name, &name_font, TRACK_NAME_MAX);
-                let w = 12.0 + tag_w + 8.0 + text_width(&p, &name, &name_font) + 14.0;
                 let instrument = kinds[i].0;
                 let tip = if instrument.is_empty() || instrument == t.name { t.name.clone() } else { format!("{}\n{instrument}", t.name) };
-                (code, name, tag_w, w, tip)
+                (code, t.name.clone(), tag_w, tip)
             })
             .collect();
-        let selected = self.cur.track.min(items.len().saturating_sub(1));
-        let lefts: Vec<f32> = items.iter().scan(0.0, |x, it| {
-            let left = *x;
-            *x += it.3 + TRACK_GAP;
-            Some(left)
-        }).collect();
-        let content = items.iter().map(|it| it.3).sum::<f32>() + TRACK_GAP * items.len().saturating_sub(1) as f32;
-        let id = ui.scope_id().with("tracks");
-        let hover = ui.interact(view, id, Sense::hover());
-        let st = &mut self.strip;
-        let scrolls = content > view.width() + 0.5;
-        if scrolls && hover.contains_pointer() {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            st.tracks_scroll -= d.x + d.y;
-            ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
-        }
-        let seen = (song.meta.song_id, selected);
-        if st.tracks_seen != Some(seen) && !items.is_empty() {
-            st.tracks_seen = Some(seen);
-            st.tracks_scroll = keep_visible(st.tracks_scroll, lefts[selected], lefts[selected] + items[selected].3, view.width(), content);
-        }
-        st.tracks_scroll = clamp_scroll(st.tracks_scroll, view.width(), content);
-        let scroll = st.tracks_scroll;
+        let selected = self.cur.track.min(items.len() - 1);
+        // the combo keeps the widest track's width, so it does not jump when the track changes: 12 + tag + 8 + name +
+        // 8 + chevron + 12.
+        // the list sets every name after the widest tag, so the names line up.
+        let tags_w = items.iter().map(|it| it.2).fold(0.0, f32::max);
+        let names_w = items.iter().map(|(_, name, _, _)| text_width(&p, &elide(&p, name, &name_font, TRACK_NAME_MAX), &name_font)).fold(0.0, f32::max);
+        let widest = 12.0 + tags_w + 8.0 + names_w;
+        let w = (widest + 8.0 + 16.0 + 12.0).min(view.width());
+        let r = Rect::from_min_size(view.left_top(), vec2(w, TRACK_H));
 
-        let painter = p.with_clip_rect(view);
-        let mut pick = None;
-        for (i, (code, name, tag_w, w, tip)) in items.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(view.left() - scroll + lefts[i], view.top()), vec2(*w, TRACK_H));
-            let hit = rect.intersect(view);
-            if hit.width() <= 0.0 {
-                continue;
-            }
-            let resp = ui.interact(hit, id.with(i), Sense::click());
-            let on = i == selected;
-            let (fill, fg, tag_bg, tag_fg) = if on {
-                (BG_2, TEXT_1, ACCENT, ON_ACCENT)
-            } else if resp.hovered() {
-                (BG_1, TEXT_1, BG_3, TEXT_2)
-            } else {
-                (Color32::TRANSPARENT, TEXT_2, BG_3, TEXT_2)
-            };
-            painter.rect_filled(rect, radius::SM, fill);
-            if on {
-                // the 3 px bar along the bottom follows the tab's rounded corners.
-                let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max);
-                painter.with_clip_rect(bar.intersect(view)).rect_filled(rect, radius::SM, ACCENT);
-            }
-            let tag = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 10.0), vec2(*tag_w, 20.0));
-            painter.rect_filled(tag, 4, tag_bg);
-            painter.text(tag.center(), Align2::CENTER_CENTER, code, tag_font.clone(), tag_fg);
-            painter.text(pos2(tag.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, name, name_font.clone(), fg);
-            if resp.has_focus() {
-                widgets::focus_ring(&painter, rect, radius::SM);
-            }
-            if resp.clicked() {
-                pick = Some(i);
-            }
-            resp.on_hover_text(tip);
+        let id = ui.scope_id().with("tracks");
+        let resp = ui.interact(r, id, Sense::click());
+        let open = self.strip.track_open;
+        let (fill, stroke) = if open {
+            (BG_2, Stroke::new(2.0, ACCENT))
+        } else if resp.hovered() {
+            (BG_2, Stroke::new(1.0, LINE_STRONG))
+        } else {
+            (BG_1, Stroke::new(1.0, LINE))
+        };
+        p.rect(r, radius::MD, fill, stroke, StrokeKind::Inside);
+        let (code, name, tag_w, tip) = &items[selected];
+        let tag = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 10.0), vec2(*tag_w, 20.0));
+        p.rect_filled(tag, 4, ACCENT);
+        p.text(tag.center(), Align2::CENTER_CENTER, code, tag_font.clone(), ON_ACCENT);
+        let chev = Rect::from_min_size(pos2(r.right() - 12.0 - 16.0, r.center().y - 8.0), vec2(16.0, 16.0));
+        let name_room = (chev.left() - 8.0 - (tag.right() + 8.0)).min(TRACK_NAME_MAX);
+        let shown = elide(&p, name, &name_font, name_room);
+        p.text(pos2(tag.right() + 8.0, r.center().y), Align2::LEFT_CENTER, shown, name_font.clone(), TEXT_1);
+        if open {
+            icon::chevron_up(&p, chev, TEXT_2);
+        } else {
+            icon::chevron_down(&p, chev, TEXT_2);
         }
-        if scrolls {
-            if scroll > 0.5 {
-                fade(&p, Rect::from_min_size(view.min, vec2(28.0, view.height())), BG_0, true);
-            }
-            if scroll < content - view.width() - 0.5 {
-                fade(&p, Rect::from_min_size(pos2(view.right() - 28.0, view.top()), vec2(28.0, view.height())), BG_0, false);
-            }
+        if resp.has_focus() {
+            widgets::focus_ring(&p, r, radius::MD);
         }
-        if let Some(i) = pick {
+        let resp = resp.on_hover_text(tip.as_str());
+        if resp.clicked() {
+            self.strip.track_open = !open;
+        }
+        if !self.strip.track_open {
+            return;
+        }
+
+        // the list: every track with its tag and name, a check on the shown one.
+        let ctx = ui.ctx().clone();
+        let list_w = (widest + 12.0 + 20.0 + 14.0).max(w);
+        let max_h = ctx.content_rect().height() * 0.6;
+        let mut picked = None;
+        let area = egui::Area::new(Id::unique("track-list")).order(Order::Foreground).fixed_pos(r.left_bottom() + vec2(0.0, 6.0)).show(&ctx, |ui| {
+            widgets::popover_frame().inner_margin(6).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                    for (i, (code, name, tag_w, tip)) in items.iter().enumerate() {
+                        let (row, resp) = ui.allocate_exact_size(vec2(list_w, 44.0), Sense::click());
+                        let on = i == selected;
+                        let p = ui.painter();
+                        if on || resp.hovered() {
+                            p.rect_filled(row, radius::SM, BG_3);
+                        }
+                        let tag = Rect::from_min_size(pos2(row.left() + 12.0, row.center().y - 10.0), vec2(*tag_w, 20.0));
+                        let (tag_bg, tag_fg) = if on { (ACCENT, ON_ACCENT) } else { (BG_2, TEXT_2) };
+                        p.rect_filled(tag, 4, tag_bg);
+                        p.text(tag.center(), Align2::CENTER_CENTER, code, tag_font.clone(), tag_fg);
+                        let name = elide(p, name, &name_font, TRACK_NAME_MAX);
+                        let name_x = row.left() + 12.0 + tags_w + 8.0;
+                        p.text(pos2(name_x, row.center().y), Align2::LEFT_CENTER, name, name_font.clone(), if on { TEXT_1 } else { TEXT_2 });
+                        if on {
+                            icon::check(p, Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(20.0, 20.0)), ACCENT);
+                        }
+                        if resp.on_hover_text(tip.as_str()).clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+            });
+        });
+        let outside = ctx.input(|i| i.pointer.any_pressed())
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !r.contains(p));
+        if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.strip.track_open = false;
+        }
+        if let Some(i) = picked {
+            self.strip.track_open = false;
             self.set_track(i);
         }
     }
