@@ -52,6 +52,8 @@ pub struct SoundUi {
     search: Option<(String, Arc<Mutex<Search>>)>,
     download: Option<(u64, Video, Arc<Mutex<Download>>)>,
     download_error: Option<String>,
+    // the search made on its own for a song without a recording, for the tab it was started in.
+    auto: Option<(u64, Arc<Mutex<Search>>)>,
     // the sync being found for a file, and its answer: the map and how much of the tab it placed for sure.
     align: Option<(PathBuf, Receiver<Found>)>,
 }
@@ -172,6 +174,7 @@ impl App {
             }
             self.find_sync(rec);
         }
+        self.fetch_recording();
         self.poll_youtube();
 
         // the count-in clicks once a second when the click is on, the first one accented.
@@ -253,8 +256,21 @@ impl App {
                 self.sound_ui.download = None;
                 if self.tabs.get(self.active).is_some_and(|t| t.key == key) {
                     self.sound_ui.choosing = false;
-                    self.cur.sound.video = Some((video.id, video.title));
+                    self.cur.sound.video = Some((video.id, video.title.clone()));
                     self.set_audio_file(path);
+                    if !self.sound_ui.open {
+                        self.toast(super::ToastKind::Success, "Tocando a gravação do YouTube", video.title);
+                    }
+                } else if let Some(tab) = self.tabs.iter_mut().find(|t| t.key == key) {
+                    // the tab went to the back meanwhile: it plays the recording when it comes to the front.
+                    let sound = &mut tab.parked.sound;
+                    sound.video = Some((video.id, video.title));
+                    sound.audio_file = Some(path);
+                    sound.source = SoundSource::Original;
+                    sound.sync_map.clear();
+                    sound.sync_offset_ms = 0;
+                    let (id, sound) = (tab.song_id, sound.clone());
+                    self.sound_store.put(id, &sound);
                 }
             }
             Download::Failed(why) => {
@@ -279,11 +295,63 @@ impl App {
     }
 
     fn start_download(&mut self, video: Video) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some(key) = self.tabs.get(self.active).map(|t| t.key) else { return };
+        self.download_for(key, video);
+    }
+
+    fn download_for(&mut self, key: u64, video: Video) {
         let ctx = self.egui.clone();
         let state = youtube::download(video.id.clone(), move || ctx.request_repaint());
         self.sound_ui.download_error = None;
-        self.sound_ui.download = Some((tab.key, video, state));
+        self.sound_ui.download = Some((key, video, state));
+    }
+
+    // a song opened without a recording has one looked for on YouTube once: the video whose length is the tab's,
+    // downloaded, and the source switched to it when it is in.
+    fn fetch_recording(&mut self) {
+        if let Some((key, state)) = &self.sound_ui.auto {
+            let key = *key;
+            let found = state.lock().unwrap().clone();
+            let videos = match found {
+                Search::Running => return,
+                Search::Done(videos) => videos,
+                Search::Failed(_) => Vec::new(),
+            };
+            self.sound_ui.auto = None;
+            let front = self.tabs.get(self.active).is_some_and(|t| t.key == key);
+            let (song, sound) = match self.tabs.iter().find(|t| t.key == key) {
+                Some(_) if front => (self.cur.song.as_ref(), &self.cur.sound),
+                Some(t) => (t.parked.song.as_ref(), &t.parked.sound),
+                None => return,
+            };
+            let Some(tab_s) = song.map(|s| s.timeline.end_ms / 1000.0) else { return };
+            if sound.audio_file.is_some() || self.sound_ui.download.is_some() {
+                return;
+            }
+            match youtube::best_match(&videos, tab_s) {
+                Some(i) => self.download_for(key, videos[i].clone()),
+                None if front && !videos.is_empty() => {
+                    self.toast(super::ToastKind::Info, "Nenhum vídeo com a duração da tab", "escolha a gravação em Som (S)");
+                }
+                None => {}
+            }
+            return;
+        }
+        let Some(key) = self.tabs.get(self.active).map(|t| t.key) else { return };
+        if self.cur.song.is_none() || self.cur.sound.fetched || self.cur.sound.audio_file.is_some() || self.sound_ui.download.is_some() {
+            return;
+        }
+        // without yt-dlp there is nothing to look with; it is looked for again once it is installed.
+        if youtube::ytdlp().is_none() {
+            return;
+        }
+        self.cur.sound.fetched = true;
+        if let Some(id) = self.active_song_id() {
+            self.sound_store.put(id, &self.cur.sound);
+        }
+        let ctx = self.egui.clone();
+        let state = youtube::search(self.default_query(), move || ctx.request_repaint());
+        self.sound_ui.auto = Some((key, state));
     }
 
     // ------------------------------------------------------------------ actions

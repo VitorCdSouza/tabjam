@@ -189,6 +189,49 @@ fn last_line(bytes: &[u8]) -> String {
     line.trim_start_matches("ERROR: ").to_owned()
 }
 
+// words in a title that mark another recording than the record's: a concert, someone else playing it, a lesson,
+// the song changed.
+const NOT_THE_RECORD: &[&str] = &[
+    "live", "ao vivo", "en vivo", "cover", "lesson", "aula", "tutorial", "how to play", "karaoke", "backing track",
+    "instrumental", "remix", "reaction", "slowed", "sped up", "8d", "nightcore", "acoustic", "acústico", "drum cam",
+    "guitar cam", "bass cover", "playthrough", "isolated", "piano version", "demo", "mix", "radio edit", "extended",
+];
+
+/// How far a video's length may be from the tab's, in seconds, for it to be taken on its own.
+pub const LENGTH_SLACK: f64 = 25.0;
+
+/// The video most likely to be the record: its length nearest the tab's (`tab_s`, seconds), a concert, cover or
+/// lesson never, the label's "official audio" and YouTube Music's "- Topic" channels a little ahead and a music
+/// video, which may carry sounds of its own over the song, a little behind. `None` when no
+/// video is within `LENGTH_SLACK` of the tab or is not plainly something else.
+pub fn best_match(videos: &[Video], tab_s: f64) -> Option<usize> {
+    videos
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let off = (v.duration? - tab_s).abs();
+            let title = v.title.to_lowercase();
+            let other = NOT_THE_RECORD.iter().any(|w| has_word(&title, w));
+            if off > LENGTH_SLACK || other {
+                return None;
+            }
+            let official = v.channel.ends_with(" - Topic") || title.contains("official audio");
+            let clip = title.contains("music video") || title.contains("official video");
+            Some((i, off - if official { 3.0 } else { 0.0 } + if clip { 4.0 } else { 0.0 }))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+// `word` in `text` as whole words: "live" in "Live at Slane", not in "delivery".
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = text[at + word.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    })
+}
+
 /// "4:31".
 pub fn duration_text(seconds: f64) -> String {
     let s = seconds.round() as i64;
@@ -207,5 +250,21 @@ mod tests {
         let v = parse_search(json).unwrap();
         assert_eq!(v, vec![Video { id: "abc".into(), title: "Song".into(), channel: "Band".into(), duration: Some(270.0) }]);
         assert_eq!(duration_text(271.4), "4:31");
+    }
+
+    #[test]
+    fn picks_the_record() {
+        let v = |title: &str, channel: &str, d: f64| Video { id: title.into(), title: title.into(), channel: channel.into(), duration: Some(d) };
+        let videos = [
+            v("Red Hot Chili Peppers - Can't Stop [Official Music Video]", "Red Hot Chili Peppers", 278.0),
+            v("Can't Stop - Live at Slane Castle", "x", 269.0),
+            v("Can't Stop (Guitar Lesson)", "x", 270.0),
+            v("Red Hot Chili Peppers - Can't Stop - Remastered", "y", 270.0),
+            v("Can't Stop", "Red Hot Chili Peppers - Topic", 271.0),
+        ];
+        assert_eq!(best_match(&videos, 268.0), Some(4));
+        assert_eq!(best_match(&videos[..4], 268.0), Some(3));
+        assert_eq!(best_match(&videos[..1], 200.0), None);
+        assert!(has_word("live at slane", "live") && !has_word("delivery", "live"));
     }
 }

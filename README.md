@@ -72,6 +72,14 @@ installs `yt-dlp` in that environment (`TABJAM_YTDLP` names another one; the
 PATH's is the last resort); YouTube's player is read with `node` when it is on
 the PATH.
 
+A song opened without a recording has one looked for on its own, once: a
+YouTube search for its artist and title, of which the video whose length is
+within 25 s of the tab's (a concert, cover, lesson or remix never; an "official
+audio" or "- Topic" upload a little ahead, a music video a little behind;
+`youtube::best_match`) is downloaded and becomes the sound. A song with no such
+video stays on the tab's MIDI, and the Sound popover lists the search to pick
+from by hand.
+
 The recording is synced with the tab on its own the first time a file is read
 (`src/audio/align.rs`): its chromagram, ten times a second, is aligned with the
 pitch classes the tab sounds by dynamic time warping, trusted only where it

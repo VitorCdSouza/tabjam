@@ -155,6 +155,9 @@ pub struct SoundSettings {
     /// The defaults that need the song (its vocal tracks out, the picked track out) were applied once; they are not
     /// applied again over what the user changed since.
     pub tracks_ready: bool,
+    /// The song's recording was looked for on YouTube on its own once (`crate::audio::youtube::best_match`); it is not
+    /// looked for again, whatever came of it.
+    pub fetched: bool,
 }
 
 impl Default for SoundSettings {
@@ -174,6 +177,7 @@ impl Default for SoundSettings {
             click_only_volume: 0.80,
             click_over_music: false,
             tracks_ready: false,
+            fetched: false,
         }
     }
 }
