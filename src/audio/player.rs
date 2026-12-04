@@ -21,6 +21,9 @@
 //! What sounds under the click is the tab's sound source (docs/ui-handoff-som.md §6): the synth (Tab MIDI), the
 //! user's recording (Original, `super::recording`), or nothing (Só metrônomo). A change of source while the song plays
 //! keeps its place: the music fades out over 25 ms, the source changes, and the new one fades in.
+//!
+//! The position the UI reads is the one at the listener's ear (`super::latency`), not the one rendered: on Bluetooth
+//! headphones the two are a quarter of a second apart.
 
 use std::fs::File;
 use std::io::{BufReader, Cursor};
@@ -31,6 +34,7 @@ use std::time::{Duration, Instant};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
 use super::align::Warp;
+use super::latency::{self, Heard};
 use super::recording::{HOP, Recording, Stretch};
 use super::sdl::{RATE, Stream};
 use crate::score::{QUARTER_TICKS, Score};
@@ -50,6 +54,8 @@ const RING_OUT: Duration = Duration::from_secs(3);
 // the metronome's click: a short sine that dies away; the bar's first beat higher and louder.
 const CLICK_SAMPLES: usize = (RATE as usize) / 25;
 const CLICK_DECAY: f32 = RATE as f32 * 0.008;
+// how often the output's latency is asked again while the stream is open: the sink may change.
+const LATENCY_EVERY: Duration = Duration::from_secs(5);
 // half the crossfade between two sources, in samples: 25 ms out, 25 ms in.
 const FADE_SAMPLES: f32 = RATE as f32 * 0.025;
 
@@ -129,6 +135,11 @@ struct State {
     right: Vec<f32>,
     // when the song last stopped without waiting for a note; the stream closes a while after.
     quiet_since: Option<Instant>,
+    // how late the output is heard, as PipeWire reports it and with the user's correction on top, in ms; and where
+    // the song is at the ear.
+    latency: Duration,
+    latency_fix_ms: f64,
+    heard: Heard,
 }
 
 impl State {
@@ -182,6 +193,19 @@ impl State {
         self.at * 1000.0 / RATE as f64
     }
 
+    // how late the output reaches the ear: the measured latency, moved by the user's correction, never below 0.
+    fn heard_latency(&self) -> Duration {
+        Duration::from_secs_f64((self.latency.as_secs_f64() + self.latency_fix_ms / 1000.0).max(0.0))
+    }
+
+    // the position at the listener's ear, in ms: behind the rendered one by the output's latency while it plays.
+    fn heard_ms(&mut self) -> f64 {
+        match self.heard.at(Instant::now()) {
+            Some(sample) => sample * 1000.0 / RATE as f64,
+            None => self.ms(),
+        }
+    }
+
     fn sample_of(ms: f64) -> f64 {
         ms.max(0.0) * RATE as f64 / 1000.0
     }
@@ -224,8 +248,10 @@ impl State {
         }
     }
 
+    // the song goes to `ms` at once, to the ear too: what was on its way is not shown.
     fn seek(&mut self, ms: f64) {
         self.place(ms);
+        self.heard.hold(Instant::now(), self.at);
         self.synth.note_off_all(true);
         self.apply_setup();
     }
@@ -253,6 +279,8 @@ impl State {
 
     fn fill(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
+        // these samples reach the ear one latency from now, one after the other.
+        let heard_from = Instant::now() + self.heard_latency();
         let mut done = 0;
         while done < frames {
             let mut chunk = (frames - done).min(self.left.len());
@@ -305,6 +333,9 @@ impl State {
                 }
             }
             let chunk = chunk.max(1);
+            let when = heard_from + Duration::from_secs_f64(done as f64 / RATE as f64);
+            let rate = if self.playing { self.speed * RATE as f64 } else { 0.0 };
+            self.heard.mark(when, self.at, rate);
             let (l, r) = (&mut self.left[..chunk], &mut self.right[..chunk]);
             self.synth.render(l, r);
             self.render_recording(chunk);
@@ -381,6 +412,9 @@ impl Player {
             left: vec![0.0; 512],
             right: vec![0.0; 512],
             quiet_since: None,
+            latency: Duration::ZERO,
+            latency_fix_ms: 0.0,
+            heard: Heard::default(),
         }));
         let player = Player { state, stream: Arc::new(Mutex::new(None)) };
         // the stream opens here once, so a machine without SDL or a playback device says so at start.
@@ -404,14 +438,24 @@ impl Player {
         Ok(stream)
     }
 
-    // closes the stream once the song has been quiet for a while; it ends with the player.
+    // closes the stream once the song has been quiet for a while, and asks how late the output is heard while it is
+    // open; it ends with the player.
     fn watch(&self) {
         let state = Arc::downgrade(&self.state);
         let stream = Arc::downgrade(&self.stream);
         thread::spawn(move || {
+            let mut asked: Option<Instant> = None;
             loop {
                 thread::sleep(Duration::from_millis(500));
                 let (Some(state), Some(stream)) = (state.upgrade(), stream.upgrade()) else { return };
+                // asked outside every lock: pw-dump takes some tens of ms.
+                let open = stream.lock().unwrap().is_some();
+                if open && asked.is_none_or(|t| t.elapsed() >= LATENCY_EVERY) {
+                    asked = Some(Instant::now());
+                    if let Some(l) = latency::output_latency() {
+                        state.lock().unwrap().latency = l;
+                    }
+                }
                 let mut stream = stream.lock().unwrap();
                 let idle = {
                     let mut s = state.lock().unwrap();
@@ -458,6 +502,8 @@ impl Player {
         }
         s.waiting = None;
         s.playing = true;
+        let at = s.at;
+        s.heard.hold(Instant::now(), at);
     }
 
     pub fn pause(&self) {
@@ -470,8 +516,19 @@ impl Player {
         self.state.lock().unwrap().playing
     }
 
+    /// How late the output is heard as PipeWire reports it, in ms (0 until it has answered).
+    pub fn measured_latency_ms(&self) -> f64 {
+        self.state.lock().unwrap().latency.as_secs_f64() * 1000.0
+    }
+
+    /// The user's correction to the measured latency, in ms: more shows the song later on screen.
+    pub fn set_latency_fix(&self, ms: f64) {
+        self.state.lock().unwrap().latency_fix_ms = ms;
+    }
+
+    /// Where the song is at the listener's ear, in ms.
     pub fn position(&self) -> f64 {
-        self.state.lock().unwrap().ms()
+        self.state.lock().unwrap().heard_ms()
     }
 
     pub fn seek(&self, ms: f64) {
@@ -701,6 +758,9 @@ mod tests {
             left: vec![0.0; 512],
             right: vec![0.0; 512],
             quiet_since: None,
+            latency: Duration::ZERO,
+            latency_fix_ms: 0.0,
+            heard: Heard::default(),
         }
     }
 

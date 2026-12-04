@@ -1,6 +1,7 @@
 pub mod align;
 pub mod chroma;
 pub mod input;
+pub mod latency;
 pub mod pitch;
 pub mod player;
 pub mod recording;

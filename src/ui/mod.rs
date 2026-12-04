@@ -231,6 +231,8 @@ pub struct App {
     sound_store: SoundStore,
     sound_ui: sound::SoundUi,
     count_in_on: bool,
+    // the correction to the output's measured latency, in ms (`Player::set_latency_fix`).
+    output_fix_ms: i32,
     count_end: Option<Instant>,
 
     search: top_bar::SearchState,
@@ -330,6 +332,7 @@ impl App {
             sound_store: SoundStore::load(),
             sound_ui: sound::SoundUi::default(),
             count_in_on: true,
+            output_fix_ms: 0,
             count_end: None,
             search: top_bar::SearchState::default(),
             transport: transport::TransportState::default(),
@@ -391,6 +394,10 @@ impl App {
         if let Some(s) = &saved {
             app.click = s.click;
             app.count_in_on = s.count_in.unwrap_or(true);
+            app.output_fix_ms = s.output_fix_ms;
+        }
+        if let Some(p) = &app.player {
+            p.set_latency_fix(app.output_fix_ms as f64);
         }
         // the sound popover open from the start, for a look at it with `--snapshot`.
         app.sound_ui.open = args.iter().any(|a| a == "--sound");
@@ -870,6 +877,7 @@ impl App {
             metronome: self.cur.sound.click_over_music,
             count_in: Some(self.count_in_on),
             click: self.click,
+            output_fix_ms: self.output_fix_ms,
         }
         .save();
         if let (Some(id), Some(song)) = (self.active_song_id(), &self.cur.song)

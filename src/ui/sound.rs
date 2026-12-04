@@ -26,6 +26,8 @@ const SWITCH: [f32; 2] = [44.0, 26.0];
 // the sync's step, and the step with Shift held.
 const SYNC_STEP: i32 = 10;
 const SYNC_BIG_STEP: i32 = 100;
+// how far the output's correction goes either way: past any Bluetooth headphones' latency.
+const OUTPUT_FIX_RANGE: i32 = 1000;
 // how far the sync goes either way: two minutes.
 const SYNC_RANGE: i32 = 120_000;
 // how much of the tab the sync has to have placed by its harmony (0 to 1) to be taken as sure.
@@ -523,6 +525,8 @@ impl App {
                                 SoundSource::Midi => self.midi_section(ui),
                                 SoundSource::ClickOnly => self.click_section(ui),
                             }
+                            ui.add_space(16.0);
+                            self.output_row(ui);
                         });
                     });
                 });
@@ -804,6 +808,42 @@ impl App {
             } else {
                 self.cur.sound.click_volume = v;
             }
+        }
+    }
+
+    // "Atraso da saída": the correction to how late the speakers or headphones are heard, for every source and song,
+    // in steps of 10 ms. The cursor follows the ear by the measured latency; this moves it on screen.
+    fn output_row(&mut self, ui: &mut Ui) {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.text(pos2(row.left(), row.center().y - 9.0), Align2::LEFT_CENTER, "Atraso da saída", font::ui(15.0), TEXT_1);
+        let measured = self.player.as_ref().map(|p| p.measured_latency_ms()).unwrap_or(0.0);
+        p.text(pos2(row.left(), row.center().y + 11.0), Align2::LEFT_CENTER, format!("medido {measured:.0} ms · Shift: 100 ms"), text::caption(), TEXT_3);
+        let plus = Rect::from_min_size(pos2(row.right() - 40.0, row.top() + 2.0), vec2(40.0, 40.0));
+        let value = Rect::from_min_size(pos2(plus.left() - 4.0 - 88.0, row.top() + 2.0), vec2(88.0, 40.0));
+        let minus = Rect::from_min_size(pos2(value.left() - 4.0 - 40.0, row.top() + 2.0), vec2(40.0, 40.0));
+        let step = if ui.input(|i| i.modifiers.shift) { SYNC_BIG_STEP } else { SYNC_STEP };
+        let ms = self.output_fix_ms;
+        let mut fix = ms;
+        if small_step(ui, minus, "output-", icon::minus).on_hover_text("Barra mais cedo").clicked() {
+            fix = (ms - step).max(-OUTPUT_FIX_RANGE);
+        }
+        if small_step(ui, plus, "output+", icon::plus).on_hover_text("Barra mais tarde").clicked() {
+            fix = (ms + step).min(OUTPUT_FIX_RANGE);
+        }
+        p.rect(value, radius::MD, BG_0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let shown = if ms > 0 { format!("+{ms} ms") } else { format!("{ms} ms") };
+        p.text(value.center(), Align2::CENTER_CENTER, shown, font::mono_bold(15.0), TEXT_1);
+        let r = ui.interact(value, Id::unique("output-value"), Sense::click());
+        if r.on_hover_text("Duplo clique volta a 0").double_clicked() {
+            fix = 0;
+        }
+        if fix != ms {
+            self.output_fix_ms = fix;
+            if let Some(p) = &self.player {
+                p.set_latency_fix(fix as f64);
+            }
+            self.save_session();
         }
     }
 

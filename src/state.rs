@@ -85,6 +85,8 @@ pub struct TabsSession {
     pub metronome: bool,
     pub count_in: Option<bool>,
     pub click: ClickSettings,
+    /// The correction to the output's measured latency, in ms, for the device it plays on.
+    pub output_fix_ms: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
