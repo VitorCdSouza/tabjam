@@ -359,10 +359,15 @@ fn run_separator(python: &Path, src: &Path, dir: &Path, report: &dyn Fn(u8)) -> 
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let script = cache_dir().join("separate.py");
     crate::state::write_atomic(&script, SEPARATE_PY.as_bytes()).map_err(|e| e.to_string())?;
-    // at a lower priority, so the player and the UI keep up while every core works.
-    let mut child = Command::new("nice")
-        .args(["-n", "10"])
-        .arg(python)
+    // at a lower priority, so the player and the UI keep up while every core works; Windows has no nice.
+    let mut command = if cfg!(windows) {
+        Command::new(python)
+    } else {
+        let mut nice = Command::new("nice");
+        nice.args(["-n", "10"]).arg(python);
+        nice
+    };
+    let mut child = command
         .arg("-I")
         .arg(&script)
         .arg(src)

@@ -10,27 +10,39 @@ use serde::de::DeserializeOwned;
 use crate::songsterr::SearchSong;
 use crate::sound::ClickSettings;
 
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|x| !x.is_empty()).map(PathBuf::from)
 }
 
-fn xdg(var: &str, fallback: &[&str]) -> PathBuf {
-    match std::env::var_os(var) {
-        Some(x) if !x.is_empty() => PathBuf::from(x),
-        _ => fallback.iter().fold(home(), |p, part| p.join(part)),
+// Windows names the user's folder USERPROFILE and seldom sets HOME.
+pub fn home() -> PathBuf {
+    env_dir("HOME").or_else(|| env_dir("USERPROFILE")).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+// TabJam's folder of one kind: under the XDG variable when it is set; otherwise in ~/.local/... on Linux and in
+// %LOCALAPPDATA%\TabJam\<kind> on Windows, which has no XDG folders.
+fn app_dir(var: &str, fallback: &[&str], kind: &str) -> PathBuf {
+    if let Some(dir) = env_dir(var) {
+        return dir.join("tabjam");
     }
+    if cfg!(windows)
+        && let Some(local) = env_dir("LOCALAPPDATA")
+    {
+        return local.join("TabJam").join(kind);
+    }
+    fallback.iter().fold(home(), |p, part| p.join(part)).join("tabjam")
 }
 
 pub fn state_path(file: &str) -> PathBuf {
-    xdg("XDG_STATE_HOME", &[".local", "state"]).join("tabjam").join(file)
+    app_dir("XDG_STATE_HOME", &[".local", "state"], "state").join(file)
 }
 
 pub fn cache_dir() -> PathBuf {
-    xdg("XDG_CACHE_HOME", &[".cache"]).join("tabjam")
+    app_dir("XDG_CACHE_HOME", &[".cache"], "cache")
 }
 
 pub fn data_dir() -> PathBuf {
-    xdg("XDG_DATA_HOME", &[".local", "share"]).join("tabjam")
+    app_dir("XDG_DATA_HOME", &[".local", "share"], "data")
 }
 
 // a missing or broken file reads as nothing, never an error at startup.

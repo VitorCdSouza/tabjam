@@ -2,6 +2,9 @@
 name = "tabjam"
 version = "0.1.0"
 edition = "2024"
+description = "Guitar practice over Songsterr tabs"
+license = "LicenseRef-Proprietary"
+repository = "https://github.com/VitorCdSouza/tabjam"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
@@ -22,3 +25,19 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# tools/release.sh builds the Fedora package from this with cargo-generate-rpm. SDL3 and ALSA are loaded at run
+# time, so the package names them; the automatic requirements only see what the binary links.
+[package.metadata.generate-rpm]
+name = "tabjam"
+summary = "Guitar practice over Songsterr tabs"
+assets = [
+    { source = "target/release/tabjam", dest = "/usr/bin/tabjam", mode = "755" },
+    { source = "assets/tabjam.desktop", dest = "/usr/share/applications/tabjam.desktop", mode = "644" },
+    { source = "assets/tabjam.svg", dest = "/usr/share/icons/hicolor/scalable/apps/tabjam.svg", mode = "644" },
+    { source = "assets/tabjam.png", dest = "/usr/share/icons/hicolor/256x256/apps/tabjam.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+SDL3 = "*"
+alsa-lib = "*"

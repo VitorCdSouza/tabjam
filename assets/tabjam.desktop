@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TabJam
+GenericName=Guitar practice
+Comment=Practice guitar over Songsterr tabs
+Exec=tabjam
+Icon=tabjam
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=tabjam

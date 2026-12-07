@@ -37,6 +37,14 @@ to the task bar, run `tools/install.sh`. It builds in release and puts the
 binary in `~/.local/lib/tabjam/TabJam`; running it again updates that copy,
 and an open TabJam keeps running until it is closed.
 
+`tools/release.sh` builds the release files into `dist/`, inside a podman
+container: `tabjam-<version>-1.x86_64.rpm` for Fedora (it requires SDL3 and
+alsa-lib, loaded at run time) and `TabJam-<version>.exe` for Windows. The .exe
+carries SDL3.dll inside it and writes it to its cache on first use, so it runs
+on its own; there it keeps its files in `%LOCALAPPDATA%\TabJam`. On Windows the
+pedal panel finds no Tank-G (the MIDI port is ALSA's), the output latency is not
+read from PipeWire, and the stem separation needs `TABJAM_PYTHON`.
+
 `--snapshot <png>` renders the window itself to `<png>-1..3.png`, 150 ms apart,
 7 s after it opens, then closes it: a look at the UI that cannot catch other
 windows the way a screen capture can.

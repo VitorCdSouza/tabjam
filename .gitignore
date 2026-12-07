@@ -1,3 +1,4 @@
 selftest-out/
 __pycache__/
 target/
+dist/

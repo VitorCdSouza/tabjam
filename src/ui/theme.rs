@@ -3,9 +3,22 @@
 use eframe::egui::{self, FontData, FontFamily};
 
 // the system's file for a font, as fontconfig picks it.
+#[cfg(not(windows))]
 fn font_file(pattern: &str) -> Option<Vec<u8>> {
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
     std::fs::read(String::from_utf8(out.stdout).ok()?.trim()).ok()
+}
+
+// Windows has no fontconfig: Segoe UI Symbol carries the signs, Segoe UI the rest.
+#[cfg(windows)]
+fn font_file(pattern: &str) -> Option<Vec<u8>> {
+    let file = match pattern {
+        "Noto Sans Symbols 2" => "seguisym.ttf",
+        "Noto Sans" => "segoeui.ttf",
+        _ => return None,
+    };
+    let windir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
+    std::fs::read(windir.join("Fonts").join(file)).ok()
 }
 
 /// The redesign's fonts and style (`crate::theme`), with the system's symbol fonts last in every family for the

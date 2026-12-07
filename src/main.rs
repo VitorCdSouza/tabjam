@@ -1,3 +1,6 @@
+// on Windows the release opens only its window, without a console behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod chords;
 mod music;

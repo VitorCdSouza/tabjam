@@ -1,4 +1,4 @@
-//! The few SDL3 audio calls the app needs, from the system's libSDL3 at run time. SDL3 talks to PipeWire natively,
+//! The few SDL3 audio calls the app needs, from the system's libSDL3 at run time (on Windows, the SDL3.dll the .exe carries). SDL3 talks to PipeWire natively,
 //! which gives every input of the pedalboard by name and a small device buffer.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -37,7 +37,7 @@ static SDL: OnceLock<Result<Sdl, String>> = OnceLock::new();
 
 fn load() -> Result<Sdl, String> {
     unsafe {
-        let lib = libloading::Library::new("libSDL3.so.0").map_err(|e| format!("libSDL3: {e}"))?;
+        let lib = open_library()?;
         macro_rules! sym {
             ($name:literal) => {
                 *lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("{}: {e}", $name))?
@@ -69,6 +69,23 @@ fn load() -> Result<Sdl, String> {
         }
         Ok(sdl)
     }
+}
+
+#[cfg(not(windows))]
+fn open_library() -> Result<libloading::Library, String> {
+    unsafe { libloading::Library::new("libSDL3.so.0") }.map_err(|e| format!("libSDL3: {e}"))
+}
+
+// Windows has no system SDL3, so the .exe carries SDL3.dll inside it (TABJAM_SDL3_DLL names the file at build time)
+// and writes it into the cache when the copy there is missing or another, so the .exe runs on its own.
+#[cfg(windows)]
+fn open_library() -> Result<libloading::Library, String> {
+    static DLL: &[u8] = include_bytes!(env!("TABJAM_SDL3_DLL"));
+    let path = crate::state::cache_dir().join("SDL3.dll");
+    if std::fs::read(&path).ok().as_deref() != Some(DLL) {
+        crate::state::write_atomic(&path, DLL).map_err(|e| format!("SDL3.dll: {e}"))?;
+    }
+    unsafe { libloading::Library::new(&path) }.map_err(|e| format!("SDL3.dll: {e}"))
 }
 
 fn error(sdl: &Sdl) -> String {
