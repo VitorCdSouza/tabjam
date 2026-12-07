@@ -16,7 +16,6 @@ const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36";
 
 const SEARCH_TTL: Duration = Duration::from_secs(6 * 3600);
-const META_TTL: Duration = Duration::from_secs(12 * 3600);
 const INTERVAL: Duration = Duration::from_millis(250);
 
 // songsterr numbers instruments as General MIDI programs; 1024 is a drum kit.
@@ -169,22 +168,31 @@ static GATE: Mutex<Option<Instant>> = Mutex::new(None);
 pub struct Client {
     agent: ureq::Agent,
     cache_dir: PathBuf,
+    // one file per song opened before, meta and every track together, read back instead of asking the network.
+    saved_dir: PathBuf,
 }
 
 impl Default for Client {
     fn default() -> Self {
-        Client::new(crate::state::cache_dir())
+        Client::new(crate::state::cache_dir(), crate::state::data_dir().join("tabs"))
     }
 }
 
+// the shape of a saved song's file: the meta and the tracks as songsterr sent them.
+#[derive(Serialize, Deserialize)]
+struct SavedSong {
+    meta: Value,
+    parts: Vec<Value>,
+}
+
 impl Client {
-    pub fn new(cache_dir: PathBuf) -> Client {
+    pub fn new(cache_dir: PathBuf, saved_dir: PathBuf) -> Client {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(USER_AGENT)
             .build()
             .new_agent();
-        Client { agent, cache_dir }
+        Client { agent, cache_dir, saved_dir }
     }
 
     // asks what songsterr's own search page asks; a difficulty narrows the songs to those with a guitar part at
@@ -206,9 +214,50 @@ impl Client {
         Ok(page.records)
     }
 
+    /// Asks songsterr only for the song's meta: when its revision is the one saved, the saved song opens and its
+    /// tracks are not downloaded again; a new revision is downloaded and saved over it. Offline, the saved song opens.
     pub fn load(&self, song_id: i64) -> Result<LoadedSong, String> {
-        let body = self.cached(&format!("meta/{song_id}.json"), Some(META_TTL), &format!("{API}/meta/{song_id}"))?;
-        let meta: SongMeta = serde_json::from_slice(&body).map_err(|e| format!("meta ilegível: {e}"))?;
+        let saved = self.saved(song_id);
+        let key = meta_key(song_id);
+        let raw = match self.get(&format!("{API}/meta/{song_id}")) {
+            Ok(raw) => {
+                let _ = crate::state::write_atomic(&self.cache_dir.join(&key), &raw);
+                raw
+            }
+            Err(e) => match saved {
+                Some(song) => return Ok(song),
+                // offline and never saved: a meta cached before songs were saved, whose tracks are likely cached too.
+                None => std::fs::read(self.cache_dir.join(&key)).map_err(|_| e)?,
+            },
+        };
+        let meta = parse_meta(&raw)?;
+        // the track files' address ("image") changes now and then while the revision stays, so only the revision
+        // says whether the tab changed.
+        if let Some(song) = saved
+            && song.meta.revision_id == meta.revision_id
+        {
+            return Ok(song);
+        }
+        let parts = self.download(&meta)?;
+        let file = SavedSong { meta: serde_json::from_slice(&raw).unwrap_or_default(), parts };
+        let _ = crate::state::write_atomic(&self.saved_path(song_id), &serde_json::to_vec(&file).unwrap_or_default());
+        Ok(LoadedSong { meta, parts: file.parts })
+    }
+
+    fn saved_path(&self, song_id: i64) -> PathBuf {
+        self.saved_dir.join(format!("{song_id}.json"))
+    }
+
+    // a missing or unreadable file, or one for another song, reads as not saved.
+    fn saved(&self, song_id: i64) -> Option<LoadedSong> {
+        let file: SavedSong = crate::state::load_json(&self.saved_path(song_id))?;
+        let meta: SongMeta = serde_json::from_value(file.meta).ok()?;
+        (meta.song_id == song_id && !meta.tracks.is_empty() && file.parts.len() == meta.tracks.len())
+            .then_some(LoadedSong { meta, parts: file.parts })
+    }
+
+    // each track's JSON, at the meta's revision.
+    fn download(&self, meta: &SongMeta) -> Result<Vec<Value>, String> {
         let image = meta.image.clone().unwrap_or_default();
         if !meta.has_player || image.is_empty() || meta.tracks.is_empty() {
             return Err("esta música não tem tablatura tocável no Songsterr".into());
@@ -220,7 +269,7 @@ impl Client {
             let body = self.cached(&format!("parts/{path}"), None, &format!("{CDN}/{path}"))?;
             parts.push(serde_json::from_slice(&body).map_err(|e| format!("faixa {i} ilegível: {e}"))?);
         }
-        Ok(LoadedSong { meta, parts })
+        Ok(parts)
     }
 
     fn cached(&self, key: &str, ttl: Option<Duration>, url: &str) -> Result<Vec<u8>, String> {
@@ -268,6 +317,14 @@ impl Client {
     }
 }
 
+fn meta_key(song_id: i64) -> String {
+    format!("meta/{song_id}.json")
+}
+
+fn parse_meta(raw: &[u8]) -> Result<SongMeta, String> {
+    serde_json::from_slice(raw).map_err(|e| format!("meta ilegível: {e}"))
+}
+
 // a songsterr song URL ends in "-s<songId>", e.g. .../metallica-nothing-else-matters-tab-s439171
 pub fn parse_song_id(text: &str) -> Option<i64> {
     let text = text.trim();
@@ -310,6 +367,23 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_songs_read_back() {
+        let dir = std::env::temp_dir().join(format!("tabjam-saved-{}", std::process::id()));
+        let client = Client::new(dir.join("cache"), dir.join("tabs"));
+        let meta = serde_json::json!({"songId": 7, "revisionId": 1, "title": "T", "hasPlayer": true, "image": "x",
+            "tracks": [{"name": "Guitar", "instrumentId": 30}]});
+        let file = SavedSong { meta, parts: vec![serde_json::json!({"measures": []})] };
+        crate::state::write_atomic(&client.saved_path(7), &serde_json::to_vec(&file).unwrap()).unwrap();
+        let song = client.saved(7).expect("read from the saved file");
+        assert_eq!((song.meta.title.as_str(), song.parts.len()), ("T", 1));
+        // a file whose tracks do not match its meta is not trusted.
+        let broken = SavedSong { meta: file.meta.clone(), parts: vec![] };
+        crate::state::write_atomic(&client.saved_path(7), &serde_json::to_vec(&broken).unwrap()).unwrap();
+        assert!(client.saved(7).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn song_ids() {

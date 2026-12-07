@@ -95,7 +95,7 @@ cursor; the sync stepper nudges the whole map.
 ```
 src/
 ├── main.rs          command line: the window, or one of the self tests
-├── songsterr.rs     client with disk cache and the JSON shapes
+├── songsterr.rs     client with disk cache, saved songs and the JSON shapes
 ├── score.rs         the score built from songsterr's JSON
 ├── timeline.rs      repeats unrolled, tempo map, the song's MIDI
 ├── chords.rs        chord shapes for the chord names
@@ -123,6 +123,12 @@ tools/tank-g/        M-Vave Tank-G USB protocol notes and probe scripts
 - Songsterr numbers are read as double: drum notes carry half-step strings,
   which are their places on the drum staff.
 - The cache lives in `~/.cache/tabjam` (or `$XDG_CACHE_HOME/tabjam`).
+- A song opened once is saved whole (meta and every track) in
+  `~/.local/share/tabjam/tabs/<songId>.json` (or `$XDG_DATA_HOME/tabjam/tabs`).
+  Opening it again asks Songsterr only for the meta: the same revision opens
+  from the saved file, a new one is downloaded and saved over it, and offline
+  the saved file opens. The revision decides, not the track files' address
+  ("image"), which Songsterr changes while the revision stays.
 - `src/audio/pitch.rs` is a port of fretdeck's `pitch.py`, same constants.
 - The window runs without vsync and repaints every 16 ms while something
   moves: on Wayland a window that is not shown gets no frame callbacks, and
